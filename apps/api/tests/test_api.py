@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
+import uuid
 
 from app.core.security import create_access_token, get_password_hash
 from app.models.models import (
@@ -302,3 +303,204 @@ def test_photo_logger_validation_and_duplicate_detection(
     file_res = client.get(signed_url)
     assert file_res.status_code == 200
     assert file_res.headers["content-type"] == "image/png"
+
+def test_module_4_verification_endorsements_gamification_and_notifications(
+    client, db_session
+):
+    import io
+    from decimal import Decimal
+    from PIL import Image
+    from app.models.models import (
+        EcoLog,
+        OfficerSection,
+        SectionGarden,
+        User,
+        UserRole,
+    )
+    from app.core.security import get_hash_password
+
+    def _make_png(color=(10, 180, 40)) -> bytes:
+        buf = io.BytesIO()
+        Image.new("RGB", (400, 400), color=color).save(buf, format="PNG")
+        return buf.getvalue()
+
+    suffix = uuid.uuid4().hex[:6]
+    section = SectionGarden(
+        section_name=f"7-Narra-{suffix}",
+        grade_level=7,
+        school_year="2025-2026",
+    )
+    db_session.add(section)
+    db_session.flush()
+
+    learner1 = User(
+        username=f"m4_l1_{suffix}",
+        email=f"m4_l1_{suffix}@school.edu.ph",
+        full_name="Learner One",
+        password_hash=get_password_hash("ValidPass#123"),
+        role=UserRole.LEARNER,
+        section_id=section.section_id,
+        is_active=True,
+        must_change_password=False,
+    )
+    learner2 = User(
+        username=f"m4_l2_{suffix}",
+        email=f"m4_l2_{suffix}@school.edu.ph",
+        full_name="Learner Two",
+        password_hash=get_password_hash("ValidPass#123"),
+        role=UserRole.LEARNER,
+        section_id=section.section_id,
+        is_active=True,
+        must_change_password=False,
+    )
+    officer = User(
+        username=f"m4_off_{suffix}",
+        email=f"m4_off_{suffix}@school.edu.ph",
+        full_name="Section Officer",
+        password_hash=get_password_hash("ValidPass#123"),
+        role=UserRole.OFFICER,
+        section_id=section.section_id,
+        is_active=True,
+        must_change_password=False,
+    )
+    db_session.add_all([learner1, learner2, officer])
+    db_session.flush()
+
+    db_session.add(
+        OfficerSection(officer_id=officer.user_id, section_id=section.section_id)
+    )
+    db_session.commit()
+
+    def token_for(username: str) -> str:
+        r = client.post(
+            "/api/v1/auth/login",
+            json={"username": username, "password": "ValidPass#123"},
+        )
+        assert r.status_code == 200
+        return r.json()["access_token"]
+
+    t_l1 = token_for(learner1.username)
+    t_l2 = token_for(learner2.username)
+    t_off = token_for(officer.username)
+
+    # 1. Learner 1 submits two logs: one HIGH confidence and one LOW confidence
+    img1 = _make_png(color=(10, 180, 40))
+    res1 = client.post(
+        "/api/v1/logs",
+        headers={"Authorization": f"Bearer {t_l1}"},
+        data={"activity_type": "Clean_Up", "description": "Cleaned school hallway"},
+        files={"photo": ("log1.png", img1, "image/png")},
+    )
+    assert res1.status_code == 201
+    log1_id = res1.json()["log_id"]
+
+    img2 = _make_png(color=(180, 20, 40))
+    res2 = client.post(
+        "/api/v1/logs",
+        headers={"Authorization": f"Bearer {t_l1}"},
+        data={"activity_type": "Gardening", "description": "Watered plants"},
+        files={"photo": ("log2.png", img2, "image/png")},
+    )
+    assert res2.status_code == 201
+    log2_id = res2.json()["log_id"]
+
+    # Force log2 into LOW AI band (< 0.400) to test FR-VER-07 bulk-approve exclusion
+    log2_row = db_session.get(EcoLog, log2_id)
+    log2_row.ai_status = "COMPLETED"
+    log2_row.ai_confidence = Decimal("0.200")
+    db_session.commit()
+
+    # 2. Officer views queue
+    q_res = client.get(
+        f"/api/v1/verification/queue?section_id={section.section_id}",
+        headers={"Authorization": f"Bearer {t_off}"},
+    )
+    assert q_res.status_code == 200
+    assert q_res.json()["total"] == 2
+
+    # 3. Bulk approve both logs -> log1 (HIGH) succeeds, log2 (LOW) is excluded!
+    bulk_res = client.post(
+        "/api/v1/verification/bulk-approve",
+        headers={"Authorization": f"Bearer {t_off}"},
+        json={"log_ids": [log1_id, log2_id]},
+    )
+    assert bulk_res.status_code == 200
+    assert log1_id in bulk_res.json()["approved_ids"]
+    assert any(f["log_id"] == log2_id for f in bulk_res.json()["failed"])
+
+    # 4. Re-approving log1 returns HTTP 409 Conflict (FR-VER-05)
+    dup_approve = client.post(
+        f"/api/v1/verification/logs/{log1_id}/approve",
+        headers={"Authorization": f"Bearer {t_off}"},
+    )
+    assert dup_approve.status_code == 409
+
+    # 5. Officer rejects log2 with preset reason (FR-VER-06)
+    rej_res = client.post(
+        f"/api/v1/verification/logs/{log2_id}/reject",
+        headers={"Authorization": f"Bearer {t_off}"},
+        json={"reason": "Photo unclear", "note": "Please retake in daylight"},
+    )
+    assert rej_res.status_code == 200
+    assert rej_res.json()["status"] == "REJECTED"
+
+    # 6. Learner 2 views section feed and endorses log1 (FR-END-01..07)
+    feed_res = client.get(
+        "/api/v1/sections/me/feed",
+        headers={"Authorization": f"Bearer {t_l2}"},
+    )
+    assert feed_res.status_code == 200
+    assert any(item["log_id"] == log1_id for item in feed_res.json()["items"])
+
+    end_res = client.post(
+        f"/api/v1/logs/{log1_id}/endorsements",
+        headers={"Authorization": f"Bearer {t_l2}"},
+    )
+    assert end_res.status_code == 201
+    assert end_res.json()["allowance"]["remaining_today"] == 4
+
+    # 7. Check Learner 1 Eco-Profile (+20 from Clean_Up + 1 from Endorsement = 21 pts)
+    prof_res = client.get(
+        "/api/v1/profiles/me",
+        headers={"Authorization": f"Bearer {t_l1}"},
+    )
+    assert prof_res.status_code == 200
+    assert prof_res.json()["total_points"] == 21
+    assert prof_res.json()["current_rank"] == "Eco_Seed"
+
+    # 8. Check Section Garden & Leaderboard & Standings
+    garden_res = client.get(
+        f"/api/v1/sections/{section.section_id}/garden",
+        headers={"Authorization": f"Bearer {t_l1}"},
+    )
+    assert garden_res.status_code == 200
+    assert garden_res.json()["total_points"] == 21
+
+    lb_res = client.get(
+        f"/api/v1/sections/{section.section_id}/leaderboard",
+        headers={"Authorization": f"Bearer {t_l1}"},
+    )
+    assert lb_res.status_code == 200
+    assert lb_res.json()["top_10"][0]["total_points"] == 21
+
+    st_res = client.get(
+        "/api/v1/sections/standings",
+        headers={"Authorization": f"Bearer {t_l1}"},
+    )
+    assert st_res.status_code == 200
+    assert st_res.json()["total"] >= 1
+
+    # 9. Check Learner 1 Notifications (LOG_VERIFIED, LOG_REJECTED, ENDORSEMENT_RECEIVED)
+    notif_res = client.get(
+        "/api/v1/notifications",
+        headers={"Authorization": f"Bearer {t_l1}"},
+    )
+    assert notif_res.status_code == 200
+    assert notif_res.json()["unread_count"] >= 3
+
+    read_all = client.post(
+        "/api/v1/notifications/read-all",
+        headers={"Authorization": f"Bearer {t_l1}"},
+    )
+    assert read_all.status_code == 200
+    assert read_all.json()["updated_count"] >= 3

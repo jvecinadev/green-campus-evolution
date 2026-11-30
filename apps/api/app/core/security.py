@@ -260,3 +260,16 @@ def get_officer_section_ids(db: Session, user: User) -> set[int]:
     if user.section_id is not None:
         section_ids.add(user.section_id)
     return section_ids
+
+def require_roles(*allowed_roles: UserRole):
+    def _role_checker(current_user: User = Depends(get_current_user)) -> User:
+        if current_user.role not in allowed_roles:
+            raise ProblemException(
+                status_code=403,
+                code="INSUFFICIENT_ROLE",
+                title="Forbidden",
+                detail=f"Role '{current_user.role.value}' is not permitted to perform this action.",
+            )
+        return current_user
+
+    return _role_checker

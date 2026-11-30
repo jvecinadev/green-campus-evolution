@@ -3,7 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.api.v1 import auth, logs
+from app.api.v1 import auth, logs, verify, gamification, notifications
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.exceptions import register_exception_handlers
@@ -30,8 +30,12 @@ app.add_middleware(
 )
 
 # Include Modules 2 & 3 Routers
+
 app.include_router(auth.router, prefix=settings.API_V1_STR)
 app.include_router(logs.router, prefix=settings.API_V1_STR)
+app.include_router(verify.router, prefix=settings.API_V1_STR)
+app.include_router(gamification.router, prefix=settings.API_V1_STR)
+app.include_router(notifications.router, prefix=settings.API_V1_STR)
 
 
 @app.get("/health", tags=["Probes"])
