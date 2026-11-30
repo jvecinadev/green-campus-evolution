@@ -193,6 +193,7 @@ BEGIN
             USING ERRCODE = 'UE403';
     END IF;
 
+    NEW.activity_date := COALESCE(NEW.activity_date, (NOW() AT TIME ZONE 'Asia/Manila')::DATE);
     NEW.section_id := v_section;
     NEW.points_value := fn_activity_points(NEW.activity_type);
     NEW.status := 'PENDING';

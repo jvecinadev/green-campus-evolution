@@ -3,6 +3,7 @@ from typing import Any
 from fastapi import Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from typing import Optional
 
 from app.models.models import AuditLog, Notification, SystemSetting
 
@@ -67,3 +68,23 @@ def get_setting(db: Session, key: str, default: Any) -> Any:
     if row is None:
         return default
     return row.setting_value
+
+def log_audit_event(
+    db: Session,
+    *,
+    action: str,
+    actor_id=None,
+    entity_type: str | None = None,
+    entity_id: str | None = None,
+    details: dict | None = None,
+    request: Request | None = None,
+) -> AuditLog:
+    return record_audit(
+        db,
+        action=action,
+        actor_id=actor_id,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        detail=details or {},
+        request=request,
+    )
