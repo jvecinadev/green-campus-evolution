@@ -626,6 +626,16 @@ def _provision_user_in_session(
     if role not in VALID_ROLES:
         raise ValueError(f"Invalid role '{role}'. Must be one of {sorted(VALID_ROLES)}.")
 
+    # Enforce the same minimum-length policy that AdminUserCreateRequest applies
+    # via Pydantic (`min_length=8`). CSV imports bypass Pydantic, so validate here
+    # as well to keep every provisioning path consistent. Without this, a CSV row
+    # with a 3-character password like "123" would silently succeed.
+    if not isinstance(temp_password, str) or len(temp_password) < 8:
+        raise ValueError("Temporary password must be at least 8 characters long.")
+
+    if len(temp_password) > 128:
+        raise ValueError("Temporary password must be at most 128 characters long.")
+
     validate_password_policy(temp_password, username_clean)
 
     existing = db.execute(
