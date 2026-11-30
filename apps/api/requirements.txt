@@ -12,11 +12,16 @@ alembic==1.13.1
 pydantic==2.7.0
 pydantic-settings==2.2.1
 
-# Authentication & Security
+# Authentication & Security (Argon2id per FR-AUTH-03 + PyJWT)
 pyjwt==2.8.0
-passlib[bcrypt]==1.7.4
+passlib[argon2,bcrypt]==1.7.4
+argon2-cffi==23.1.0
 bcrypt==4.0.1
 
-# Testing (For your tests/ folder and .github/workflows/ci.yml)
+# Image Processing (FR-LOG-06 & FR-LOG-07) & PDF Generation (FR-CERT-06)
+Pillow==10.3.0
+reportlab==4.1.0
+
+# Testing
 pytest==8.1.1
 httpx==0.27.0
