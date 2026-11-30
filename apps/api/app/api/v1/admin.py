@@ -1,18 +1,19 @@
-import calendar
+from __future__ import annotations
+
 import csv
 import io
-import uuid
 import zipfile
-from datetime import date, datetime, timezone
-from typing import Any, Optional
+from datetime import date, datetime, time, timezone
+from decimal import Decimal, ROUND_HALF_UP
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile, status
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
+from app.core.config import MANILA_TZ, settings
 from app.core.database import get_db
 from app.core.exceptions import ProblemException
 from app.core.security import (
@@ -21,244 +22,462 @@ from app.core.security import (
     validate_password_policy,
 )
 from app.models.models import (
-    ActivityType,
     AuditLog,
     Certificate,
     EcoLog,
     EcoProfile,
     Endorsement,
-    LogStatus,
     OfficerSection,
     RefreshToken,
     SectionGarden,
     SystemSetting,
     User,
-    UserRole,
 )
 from app.services.audit_service import record_audit
-from app.services.pdf_service import generate_certificate_pdf
+from app.services.pdf_service import render_certificate_pdf
 
 router = APIRouter(prefix="/admin", tags=["Administration & Certificates"])
 
+VALID_ROLES = {"LEARNER", "OFFICER", "ADMIN"}
+VALID_RANKING_BASIS = {"TOTAL_POINTS", "PER_LEARNER"}
 
-# ==============================================================================
-# REQUEST SCHEMAS
-# ==============================================================================
-class SectionCreatePayload(BaseModel):
-    section_name: str = Field(..., min_length=1, max_length=80)
+
+# ============================================================================
+# Pydantic Schemas for Module 5
+# ============================================================================
+class SectionCreateRequest(BaseModel):
+    section_name: str = Field(..., min_length=1, max_length=60)
     grade_level: int = Field(..., ge=7, le=12)
     school_year: str = Field(..., pattern=r"^\d{4}-\d{4}$")
 
 
-class SectionUpdatePayload(BaseModel):
-    section_name: Optional[str] = Field(default=None, min_length=1, max_length=80)
-    grade_level: Optional[int] = Field(default=None, ge=7, le=12)
-    school_year: Optional[str] = Field(default=None, pattern=r"^\d{4}-\d{4}$")
+class SectionUpdateRequest(BaseModel):
+    section_name: Optional[str] = Field(None, min_length=1, max_length=60)
+    grade_level: Optional[int] = Field(None, ge=7, le=12)
+    school_year: Optional[str] = Field(None, pattern=r"^\d{4}-\d{4}$")
     is_active: Optional[bool] = None
 
 
-class UserCreatePayload(BaseModel):
-    username: str = Field(..., min_length=3, max_length=64)
+class AdminUserCreateRequest(BaseModel):
+    username: str = Field(..., min_length=3, max_length=40, pattern=r"^[A-Za-z0-9_.-]+$")
     full_name: str = Field(..., min_length=1, max_length=120)
-    password: str = Field(..., min_length=8, max_length=128)
-    role: UserRole
+    role: str = Field(...)
+    temp_password: Optional[str] = Field(None, min_length=8, max_length=128)
+    temporary_password: Optional[str] = Field(None, min_length=8, max_length=128)
     section_id: Optional[int] = None
-    assigned_section_ids: list[int] = Field(default_factory=list)
-    must_change_password: bool = True
+    assigned_section_ids: Optional[List[int]] = None
 
 
-class UserUpdatePayload(BaseModel):
-    full_name: Optional[str] = Field(default=None, min_length=1, max_length=120)
-    role: Optional[UserRole] = None
+class AdminUserUpdateRequest(BaseModel):
+    full_name: Optional[str] = Field(None, min_length=1, max_length=120)
+    role: Optional[str] = None
     section_id: Optional[int] = None
+    assigned_section_ids: Optional[List[int]] = None
     is_active: Optional[bool] = None
-    new_password: Optional[str] = Field(default=None, min_length=8, max_length=128)
-    must_change_password: Optional[bool] = None
+    reset_password: Optional[str] = Field(None, min_length=8, max_length=128)
 
 
-class OfficerSectionsPayload(BaseModel):
-    section_ids: list[int] = Field(..., min_length=1)
+class SystemSettingsUpdateRequest(BaseModel):
+    settings: Dict[str, Any]
 
 
-class SettingsUpdatePayload(BaseModel):
-    settings: dict[str, Any]
+class CertificateGenerateRequest(BaseModel):
+    month: str = Field(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$", description="YYYY-MM in Asia/Manila")
+    ranking_basis: str = Field("TOTAL_POINTS", description="TOTAL_POINTS or PER_LEARNER")
+    top_n: Optional[int] = Field(None, ge=1, le=10)
+    reissue: bool = Field(False, description="When True, increments revision and regenerates PDF")
 
 
-class CertificateGeneratePayload(BaseModel):
-    month: str = Field(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
-    top_n: Optional[int] = Field(default=None, ge=1, le=10)
-    ranking_basis: Optional[str] = Field(
-        default=None, pattern=r"^(TOTAL_POINTS|PER_LEARNER)$"
+# ============================================================================
+# Helpers: Manila Month Boundaries & Section 5.7 Monthly Ranking Algorithm
+# ============================================================================
+def _parse_month_bounds_utc(month_str: str) -> Tuple[date, datetime, datetime]:
+    """
+    Given 'YYYY-MM', returns:
+      - period_month: date(YYYY, MM, 1)
+      - start_utc: datetime for YYYY-MM-01 00:00:00 Asia/Manila in UTC
+      - end_utc: datetime for next month 01 00:00:00 Asia/Manila in UTC
+    """
+    try:
+        year_s, month_s = month_str.split("-")
+        year, month = int(year_s), int(month_s)
+        period_month = date(year, month, 1)
+    except Exception:
+        raise ProblemException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            title="Invalid Month Parameter",
+            detail="Month must be formatted as YYYY-MM (e.g., '2026-03').",
+            type_uri="https://green-campus.local/problems/invalid-month",
+        )
+
+    if month == 12:
+        next_month = date(year + 1, 1, 1)
+    else:
+        next_month = date(year, month + 1, 1)
+
+    start_manila = datetime.combine(period_month, time.min, tzinfo=MANILA_TZ)
+    end_manila = datetime.combine(next_month, time.min, tzinfo=MANILA_TZ)
+    return period_month, start_manila.astimezone(timezone.utc), end_manila.astimezone(timezone.utc)
+
+
+def _get_default_top_n(db: Session) -> int:
+    setting = db.get(SystemSetting, "certificates_top_n")
+    if setting and isinstance(setting.setting_value, dict):
+        val = setting.setting_value.get("value", 3)
+        try:
+            return max(1, min(10, int(val)))
+        except (TypeError, ValueError):
+            return 3
+    return 3
+
+
+def compute_monthly_section_standings(
+    db: Session,
+    month_str: str,
+    ranking_basis: str = "TOTAL_POINTS",
+    top_n: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Implements SRS Section 5.7 Monthly Section Ranking & Tie-Breaking Algorithm:
+      - Evaluates VERIFIED eco_logs credited in [M_start, M_end) using reviewed_at
+      - Evaluates peer endorsements credited in [M_start, M_end) using created_at
+      - Excludes sections with 0 points in the month
+      - Supports TOTAL_POINTS or PER_LEARNER (ROUND(total_points / MAX(active_learners, 1), 2))
+      - Tie-breaking order:
+          1. Ranking metric DESC
+          2. Distinct participating Learners (learners with >=1 verified log in M) DESC
+          3. Verified log count in M DESC
+          4. Earlier timestamp of reaching final monthly point total (MAX(credited_at)) ASC
+          5. section_id ASC
+    """
+    if ranking_basis not in VALID_RANKING_BASIS:
+        raise ProblemException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            title="Invalid Ranking Basis",
+            detail=f"ranking_basis must be one of {sorted(VALID_RANKING_BASIS)}.",
+            type_uri="https://green-campus.local/problems/invalid-ranking-basis",
+        )
+
+    _, start_utc, end_utc = _parse_month_bounds_utc(month_str)
+    limit_n = top_n if top_n is not None else _get_default_top_n(db)
+
+    sections = (
+        db.execute(
+            select(SectionGarden).where(SectionGarden.is_active.is_(True))
+        )
+        .scalars()
+        .all()
     )
-    reissue: bool = False
+
+    standings: List[Dict[str, Any]] = []
+
+    for sec in sections:
+        # 1. Verified logs credited within [start_utc, end_utc)
+        log_rows = (
+            db.execute(
+                select(
+                    EcoLog.points_value,
+                    EcoLog.user_id,
+                    EcoLog.reviewed_at,
+                ).where(
+                    EcoLog.section_id == sec.section_id,
+                    EcoLog.status == "VERIFIED",
+                    EcoLog.reviewed_at >= start_utc,
+                    EcoLog.reviewed_at < end_utc,
+                )
+            )
+            .all()
+        )
+
+        # 2. Endorsements credited within [start_utc, end_utc)
+        end_rows = (
+            db.execute(
+                select(
+                    Endorsement.points_awarded,
+                    Endorsement.created_at,
+                ).where(
+                    Endorsement.section_id == sec.section_id,
+                    Endorsement.created_at >= start_utc,
+                    Endorsement.created_at < end_utc,
+                )
+            )
+            .all()
+        )
+
+        log_points = sum(int(r.points_value) for r in log_rows)
+        endorsement_points = sum(int(r.points_awarded) for r in end_rows)
+        total_points = log_points + endorsement_points
+
+        # SRS FR-CERT-02 / Section 5.7: Sections with 0 points are excluded
+        if total_points <= 0:
+            continue
+
+        verified_logs_count = len(log_rows)
+        participating_learners = len({int(r.user_id) for r in log_rows})
+
+        active_learners_count = int(
+            db.execute(
+                select(func.count(User.user_id)).where(
+                    User.section_id == sec.section_id,
+                    User.role == "LEARNER",
+                    User.is_active.is_(True),
+                )
+            ).scalar_one()
+            or 0
+        )
+
+        denom = max(active_learners_count, 1)
+        per_learner_score = float(
+            (Decimal(total_points) / Decimal(denom)).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+        )
+
+        credited_timestamps: List[datetime] = []
+        for r in log_rows:
+            if r.reviewed_at is not None:
+                credited_timestamps.append(r.reviewed_at)
+        for r in end_rows:
+            if r.created_at is not None:
+                credited_timestamps.append(r.created_at)
+
+        last_point_at = max(credited_timestamps) if credited_timestamps else start_utc
+
+        ranking_metric = (
+            Decimal(str(per_learner_score))
+            if ranking_basis == "PER_LEARNER"
+            else Decimal(total_points)
+        )
+
+        standings.append(
+            {
+                "section_id": sec.section_id,
+                "section_name": sec.section_name,
+                "grade_level": sec.grade_level,
+                "school_year": sec.school_year,
+                "total_points": total_points,
+                "log_points": log_points,
+                "endorsement_points": endorsement_points,
+                "active_learners": active_learners_count,
+                "per_learner_points": per_learner_score,
+                "ranking_metric": float(ranking_metric),
+                "participating_learners": participating_learners,
+                "verified_logs_count": verified_logs_count,
+                "last_point_at": last_point_at,
+                "_sort_metric": ranking_metric,
+            }
+        )
+
+    # Sort according to SRS Section 5.7 tie-breaking rules:
+    # 1. _sort_metric DESC
+    # 2. participating_learners DESC
+    # 3. verified_logs_count DESC
+    # 4. last_point_at ASC
+    # 5. section_id ASC
+    standings.sort(
+        key=lambda item: (
+            -item["_sort_metric"],
+            -item["participating_learners"],
+            -item["verified_logs_count"],
+            item["last_point_at"],
+            item["section_id"],
+        )
+    )
+
+    top_standings = standings[:limit_n]
+    for idx, item in enumerate(top_standings, start=1):
+        item["placement"] = idx
+        item["last_point_at"] = item["last_point_at"].isoformat()
+        item.pop("_sort_metric", None)
+
+    return top_standings
 
 
-# ==============================================================================
-# 1. SCHOOL-WIDE ANALYTICS DASHBOARD (FR-ADM-01, FR-ADM-02)
-# ==============================================================================
+# ============================================================================
+# 1. Dashboard Analytics (FR-ADM-01)
+# ============================================================================
 @router.get("/dashboard")
 def get_admin_dashboard(
-    current_user: User = Depends(get_current_admin),
     db: Session = Depends(get_db),
-):
-    verified_logs = db.execute(
-        select(func.count(EcoLog.log_id)).where(EcoLog.status == LogStatus.VERIFIED)
-    ).scalar_one()
-    pending_logs = db.execute(
-        select(func.count(EcoLog.log_id)).where(EcoLog.status == LogStatus.PENDING)
-    ).scalar_one()
-    rejected_logs = db.execute(
-        select(func.count(EcoLog.log_id)).where(EcoLog.status == LogStatus.REJECTED)
-    ).scalar_one()
+    current_admin: User = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    """
+    Returns school-wide totals/KPIs, AI accuracy/override rates, and activity breakdown.
+    """
+    total_users = db.execute(select(func.count(User.user_id))).scalar_one() or 0
+    active_learners = (
+        db.execute(
+            select(func.count(User.user_id)).where(
+                User.role == "LEARNER", User.is_active.is_(True)
+            )
+        ).scalar_one()
+        or 0
+    )
+    active_officers = (
+        db.execute(
+            select(func.count(User.user_id)).where(
+                User.role == "OFFICER", User.is_active.is_(True)
+            )
+        ).scalar_one()
+        or 0
+    )
 
-    active_learners = db.execute(
-        select(func.count(User.user_id)).where(
-            User.role == UserRole.LEARNER, User.is_active.is_(True)
-        )
-    ).scalar_one()
-    active_sections = db.execute(
-        select(func.count(SectionGarden.section_id)).where(
-            SectionGarden.is_active.is_(True)
-        )
-    ).scalar_one()
-    total_points = db.execute(
-        select(func.coalesce(func.sum(SectionGarden.total_points), 0))
-    ).scalar_one()
+    total_logs = db.execute(select(func.count(EcoLog.log_id))).scalar_one() or 0
+    verified_logs = (
+        db.execute(
+            select(func.count(EcoLog.log_id)).where(EcoLog.status == "VERIFIED")
+        ).scalar_one()
+        or 0
+    )
+    pending_logs = (
+        db.execute(
+            select(func.count(EcoLog.log_id)).where(EcoLog.status == "PENDING")
+        ).scalar_one()
+        or 0
+    )
+    rejected_logs = (
+        db.execute(
+            select(func.count(EcoLog.log_id)).where(EcoLog.status == "REJECTED")
+        ).scalar_one()
+        or 0
+    )
 
-    cat_rows = db.execute(
-        select(
-            EcoLog.activity_type,
-            func.count(EcoLog.log_id),
-            func.coalesce(func.sum(EcoLog.points_value), 0),
+    total_school_points = (
+        db.execute(
+            select(func.coalesce(func.sum(SectionGarden.total_points), 0))
+        ).scalar_one()
+        or 0
+    )
+    total_endorsements = (
+        db.execute(select(func.count(Endorsement.endorsement_id))).scalar_one() or 0
+    )
+
+    # Activity breakdown for VERIFIED logs
+    activity_rows = (
+        db.execute(
+            select(
+                EcoLog.activity_type,
+                func.count(EcoLog.log_id).label("count"),
+                func.coalesce(func.sum(EcoLog.points_value), 0).label("points"),
+            )
+            .where(EcoLog.status == "VERIFIED")
+            .group_by(EcoLog.activity_type)
         )
-        .where(EcoLog.status == LogStatus.VERIFIED)
-        .group_by(EcoLog.activity_type)
-    ).all()
-    by_category = {
-        act.value: {"count": 0, "points": 0} for act in ActivityType
+        .all()
+    )
+    activity_breakdown = {
+        row.activity_type: {"count": int(row.count), "points": int(row.points)}
+        for row in activity_rows
     }
-    for act, cnt, pts in cat_rows:
-        by_category[act.value] = {"count": int(cnt), "points": int(pts)}
 
-    sec_rows = db.execute(
-        select(SectionGarden).order_by(
-            SectionGarden.total_points.desc(), SectionGarden.section_name.asc()
-        )
-    ).scalars().all()
-    sections_comparison = [
+    # AI pre-screening metrics (High confidence >= 0.75 approved vs rejected)
+    ai_evaluated_logs = (
+        db.execute(
+            select(func.count(EcoLog.log_id)).where(EcoLog.ai_status == "COMPLETED")
+        ).scalar_one()
+        or 0
+    )
+    ai_high_rejected = (
+        db.execute(
+            select(func.count(EcoLog.log_id)).where(
+                EcoLog.ai_status == "COMPLETED",
+                EcoLog.ai_confidence >= Decimal("0.750"),
+                EcoLog.status == "REJECTED",
+            )
+        ).scalar_one()
+        or 0
+    )
+
+    totals_dict = {
+        "total_users": int(total_users),
+        "active_learners": int(active_learners),
+        "active_officers": int(active_officers),
+        "total_logs": int(total_logs),
+        "verified_logs": int(verified_logs),
+        "pending_logs": int(pending_logs),
+        "rejected_logs": int(rejected_logs),
+        "total_school_points": int(total_school_points),
+        "total_endorsements": int(total_endorsements),
+    }
+
+    return {
+        "totals": totals_dict,
+        "kpis": totals_dict,
+        "ai_metrics": {
+            "evaluated_count": int(ai_evaluated_logs),
+            "high_confidence_rejected_overrides": int(ai_high_rejected),
+        },
+        "activity_breakdown": activity_breakdown,
+    }
+
+
+# ============================================================================
+# 2. Section Management (FR-ADM-02, FR-ADM-03)
+# ============================================================================
+@router.get("/sections")
+def list_sections(
+    include_inactive: bool = Query(True),
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    stmt = select(SectionGarden).order_by(
+        SectionGarden.grade_level.asc(), SectionGarden.section_name.asc()
+    )
+    if not include_inactive:
+        stmt = stmt.where(SectionGarden.is_active.is_(True))
+
+    sections = db.execute(stmt).scalars().all()
+    items = [
         {
             "section_id": s.section_id,
             "section_name": s.section_name,
             "grade_level": s.grade_level,
             "school_year": s.school_year,
             "total_points": s.total_points,
-            "garden_stage": s.garden_stage.value,
+            "garden_stage": s.garden_stage,
             "is_active": s.is_active,
         }
-        for s in sec_rows
+        for s in sections
     ]
-
-    monthly_rows = db.execute(
-        text(
-            """
-            SELECT
-                TO_CHAR(reviewed_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM') AS month,
-                COUNT(*) AS verified_logs,
-                COALESCE(SUM(points_value), 0) AS log_points
-            FROM eco_logs
-            WHERE status = 'VERIFIED' AND reviewed_at IS NOT NULL
-            GROUP BY 1
-            ORDER BY 1 DESC
-            LIMIT 12
-            """
-        )
-    ).mappings().all()
-
-    return {
-        "totals": {
-            "verified_logs": int(verified_logs),
-            "pending_logs": int(pending_logs),
-            "rejected_logs": int(rejected_logs),
-            "active_learners": int(active_learners),
-            "active_sections": int(active_sections),
-            "total_points_awarded": int(total_points),
-        },
-        "activity_breakdown": by_category,
-        "sections_comparison": sections_comparison,
-        "monthly_series": [
-            {
-                "month": r["month"],
-                "verified_logs": int(r["verified_logs"]),
-                "log_points": int(r["log_points"]),
-            }
-            for r in monthly_rows
-        ],
-    }
-
-
-# ==============================================================================
-# 2. SECTIONS MANAGEMENT (FR-ADM-03)
-# ==============================================================================
-@router.get("/sections")
-def list_sections(
-    include_inactive: bool = Query(default=True),
-    current_user: User = Depends(get_current_admin),
-    db: Session = Depends(get_db),
-):
-    stmt = select(SectionGarden)
-    if not include_inactive:
-        stmt = stmt.where(SectionGarden.is_active.is_(True))
-    sections = db.execute(
-        stmt.order_by(SectionGarden.grade_level.asc(), SectionGarden.section_name.asc())
-    ).scalars().all()
-
-    items = []
-    for s in sections:
-        learner_count = db.execute(
-            select(func.count(User.user_id)).where(
-                User.section_id == s.section_id,
-                User.role == UserRole.LEARNER,
-                User.is_active.is_(True),
-            )
-        ).scalar_one()
-        items.append(
-            {
-                "section_id": s.section_id,
-                "section_name": s.section_name,
-                "grade_level": s.grade_level,
-                "school_year": s.school_year,
-                "total_points": s.total_points,
-                "garden_stage": s.garden_stage.value,
-                "is_active": s.is_active,
-                "active_learners": int(learner_count),
-                "created_at": s.created_at.isoformat(),
-            }
-        )
     return {"items": items, "total": len(items)}
 
 
 @router.post("/sections", status_code=status.HTTP_201_CREATED)
 def create_section(
-    payload: SectionCreatePayload,
+    payload: SectionCreateRequest,
     request: Request,
-    current_user: User = Depends(get_current_admin),
     db: Session = Depends(get_db),
-):
+    current_admin: User = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    existing = db.execute(
+        select(SectionGarden).where(
+            SectionGarden.section_name == payload.section_name.strip(),
+            SectionGarden.school_year == payload.school_year,
+        )
+    ).scalar_one_or_none()
+    if existing:
+        raise ProblemException(
+            status_code=status.HTTP_409_CONFLICT,
+            title="Section Already Exists",
+            detail=f"Section '{payload.section_name}' already exists for school year {payload.school_year}.",
+            type_uri="https://green-campus.local/problems/section-conflict",
+        )
+
     section = SectionGarden(
         section_name=payload.section_name.strip(),
         grade_level=payload.grade_level,
-        school_year=payload.school_year.strip(),
+        school_year=payload.school_year,
         is_active=True,
     )
     db.add(section)
     db.flush()
 
     record_audit(
-        db,
+        db=db,
+        actor_id=current_admin.user_id,
         action="SECTION_CREATED",
-        actor_id=current_user.user_id,
         entity_type="section_gardens",
-        entity_id=section.section_id,
+        entity_id=str(section.section_id),
         detail={
             "section_name": section.section_name,
             "grade_level": section.grade_level,
@@ -275,7 +494,7 @@ def create_section(
         "grade_level": section.grade_level,
         "school_year": section.school_year,
         "total_points": section.total_points,
-        "garden_stage": section.garden_stage.value,
+        "garden_stage": section.garden_stage,
         "is_active": section.is_active,
     }
 
@@ -283,41 +502,37 @@ def create_section(
 @router.patch("/sections/{section_id}")
 def update_section(
     section_id: int,
-    payload: SectionUpdatePayload,
+    payload: SectionUpdateRequest,
     request: Request,
-    current_user: User = Depends(get_current_admin),
     db: Session = Depends(get_db),
-):
+    current_admin: User = Depends(get_current_admin),
+) -> Dict[str, Any]:
     section = db.get(SectionGarden, section_id)
     if not section:
         raise ProblemException(
-            status_code=404,
-            code="SECTION_NOT_FOUND",
+            status_code=status.HTTP_404_NOT_FOUND,
+            title="Section Not Found",
             detail=f"Section {section_id} does not exist.",
+            type_uri="https://green-campus.local/problems/section-not-found",
         )
 
-    changes: dict[str, Any] = {}
     if payload.section_name is not None:
         section.section_name = payload.section_name.strip()
-        changes["section_name"] = section.section_name
     if payload.grade_level is not None:
         section.grade_level = payload.grade_level
-        changes["grade_level"] = section.grade_level
     if payload.school_year is not None:
-        section.school_year = payload.school_year.strip()
-        changes["school_year"] = section.school_year
+        section.school_year = payload.school_year
     if payload.is_active is not None:
         section.is_active = payload.is_active
-        changes["is_active"] = section.is_active
 
     section.updated_at = datetime.now(timezone.utc)
     record_audit(
-        db,
+        db=db,
+        actor_id=current_admin.user_id,
         action="SECTION_UPDATED",
-        actor_id=current_user.user_id,
         entity_type="section_gardens",
-        entity_id=section.section_id,
-        detail=changes,
+        entity_id=str(section.section_id),
+        detail=payload.model_dump(exclude_none=True),
         request=request,
     )
     db.commit()
@@ -329,139 +544,194 @@ def update_section(
         "grade_level": section.grade_level,
         "school_year": section.school_year,
         "total_points": section.total_points,
-        "garden_stage": section.garden_stage.value,
+        "garden_stage": section.garden_stage,
         "is_active": section.is_active,
     }
 
 
-# ==============================================================================
-# 3. USERS & ATOMIC CSV IMPORT (FR-AUTH-01, FR-AUTH-07, FR-ADM-03)
-# ==============================================================================
+# ============================================================================
+# 3. User Management & Atomic CSV Bulk Import (FR-ADM-03, FR-ADM-04)
+# ============================================================================
 @router.get("/users")
 def list_users(
-    role: Optional[UserRole] = Query(default=None),
-    section_id: Optional[int] = Query(default=None),
-    is_active: Optional[bool] = Query(default=None),
-    q: Optional[str] = Query(default=None),
-    limit: int = Query(default=20, ge=1, le=100),
-    offset: int = Query(default=0, ge=0),
-    current_user: User = Depends(get_current_admin),
+    role: Optional[str] = Query(None),
+    section_id: Optional[int] = Query(None),
+    q: Optional[str] = Query(None, description="Search by username or full_name"),
+    search: Optional[str] = Query(None, description="Alias for q"),
     db: Session = Depends(get_db),
-):
-    stmt = select(User)
-    if role is not None:
+    current_admin: User = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    stmt = select(User).order_by(User.user_id.asc())
+    if role:
         stmt = stmt.where(User.role == role)
     if section_id is not None:
         stmt = stmt.where(User.section_id == section_id)
-    if is_active is not None:
-        stmt = stmt.where(User.is_active.is_(is_active))
-    if q:
-        pattern = f"%{q.strip()}%"
+
+    search_term = q if q is not None else search
+    if search_term:
+        pattern = f"%{search_term.strip()}%"
         stmt = stmt.where(
-            User.username.ilike(pattern) | User.full_name.ilike(pattern)
+            or_(User.username.ilike(pattern), User.full_name.ilike(pattern))
         )
 
-    total = db.execute(
-        select(func.count()).select_from(stmt.subquery())
-    ).scalar_one()
-
-    users = db.execute(
-        stmt.order_by(User.created_at.desc()).limit(limit).offset(offset)
-    ).scalars().all()
-
+    users = db.execute(stmt).scalars().all()
     items = []
     for u in users:
-        assigned = (
-            db.execute(
-                select(OfficerSection.section_id).where(
-                    OfficerSection.user_id == u.user_id
+        assigned_sections: List[int] = []
+        if u.role == "OFFICER":
+            assigned_sections = list(
+                db.execute(
+                    select(OfficerSection.section_id).where(
+                        OfficerSection.user_id == u.user_id
+                    )
                 )
+                .scalars()
+                .all()
             )
-            .scalars()
-            .all()
-            if u.role == UserRole.OFFICER
-            else []
-        )
         items.append(
             {
-                "user_id": str(u.user_id),
+                "user_id": u.user_id,
                 "username": u.username,
                 "full_name": u.full_name,
-                "role": u.role.value,
+                "role": u.role,
                 "section_id": u.section_id,
-                "assigned_section_ids": list(assigned),
+                "assigned_section_ids": assigned_sections,
                 "is_active": u.is_active,
                 "must_change_password": u.must_change_password,
-                "last_login_at": u.last_login_at.isoformat()
-                if u.last_login_at
-                else None,
-                "created_at": u.created_at.isoformat(),
+                "created_at": u.created_at.isoformat() if u.created_at else None,
             }
         )
+    return {"items": items, "total": len(items)}
 
-    return {"items": items, "total": total, "limit": limit, "offset": offset}
 
+def _provision_user_in_session(
+    db: Session,
+    *,
+    username: str,
+    full_name: str,
+    role: str,
+    temp_password: str,
+    section_id: Optional[int],
+    assigned_section_ids: Optional[List[int]],
+) -> User:
+    """
+    Validates role/section constraints and inserts User + OfficerSection assignments
+    inside the caller's transaction/savepoint.
+    Note: The PostgreSQL trigger `trg_users_after_insert` automatically provisions
+    the `eco_profiles` row for LEARNER and OFFICER accounts.
+    """
+    username_clean = username.strip()
+    full_name_clean = full_name.strip()
 
-@router.post("/users", status_code=status.HTTP_201_CREATED)
-def create_user(
-    payload: UserCreatePayload,
-    request: Request,
-    current_user: User = Depends(get_current_admin),
-    db: Session = Depends(get_db),
-):
-    validate_password_policy(payload.username, payload.password)
+    if role not in VALID_ROLES:
+        raise ValueError(f"Invalid role '{role}'. Must be one of {sorted(VALID_ROLES)}.")
 
-    if payload.role == UserRole.LEARNER and payload.section_id is None:
-        raise ProblemException(
-            status_code=422,
-            code="SECTION_REQUIRED",
-            detail="A Learner account must be assigned to a section.",
-        )
-    if payload.role == UserRole.ADMIN and payload.section_id is not None:
-        raise ProblemException(
-            status_code=422,
-            code="ADMIN_NO_SECTION",
-            detail="An Administrator account cannot belong to a student section.",
-        )
+    validate_password_policy(temp_password, username_clean)
 
-    existing = db.scalars(
-        select(User).where(func.lower(User.username) == payload.username.strip().lower())
-    ).first()
+    existing = db.execute(
+        select(User).where(func.lower(User.username) == username_clean.lower())
+    ).scalar_one_or_none()
     if existing:
-        raise ProblemException(
-            status_code=409,
-            code="DUPLICATE_USERNAME",
-            detail=f"Username '{payload.username}' is already taken.",
-        )
+        raise ValueError(f"Username '{username_clean}' already exists.")
+
+    if role in ("LEARNER", "OFFICER"):
+        if not section_id:
+            raise ValueError(f"Role '{role}' requires a valid section_id.")
+        sec = db.get(SectionGarden, section_id)
+        if not sec:
+            raise ValueError(f"Section ID {section_id} does not exist.")
+    else:
+        section_id = None
 
     user = User(
-        username=payload.username.strip(),
-        full_name=payload.full_name.strip(),
-        password_hash=get_password_hash(payload.password),
-        role=payload.role,
-        section_id=payload.section_id,
+        username=username_clean,
+        password_hash=get_password_hash(temp_password),
+        full_name=full_name_clean,
+        role=role,
+        section_id=section_id,
         is_active=True,
-        must_change_password=payload.must_change_password,
+        must_change_password=True,
     )
     db.add(user)
     db.flush()
 
-    if payload.role == UserRole.OFFICER:
-        sec_ids = set(payload.assigned_section_ids)
-        if payload.section_id is not None:
-            sec_ids.add(payload.section_id)
-        for sid in sec_ids:
+    # `trg_users_after_insert` creates EcoProfile in PostgreSQL; only insert if absent
+    if role in ("LEARNER", "OFFICER") and db.get(EcoProfile, user.user_id) is None:
+        db.add(
+            EcoProfile(
+                user_id=user.user_id,
+                total_points=0,
+                eco_rank="Eco_Seed",
+                verified_log_count=0,
+                endorsements_received=0,
+            )
+        )
+
+    if role == "OFFICER":
+        sec_ids = set(assigned_section_ids or [])
+        if section_id:
+            sec_ids.add(section_id)
+        for sid in sorted(sec_ids):
+            sec_obj = db.get(SectionGarden, sid)
+            if not sec_obj:
+                raise ValueError(f"Assigned officer section ID {sid} does not exist.")
             db.add(OfficerSection(user_id=user.user_id, section_id=sid))
 
+    db.flush()
+    return user
+
+
+@router.post("/users", status_code=status.HTTP_201_CREATED)
+def create_user(
+    payload: AdminUserCreateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    raw_pw = payload.temporary_password or payload.temp_password
+    if not raw_pw:
+        raise ProblemException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            title="Missing Temporary Password",
+            detail="Either temporary_password or temp_password must be provided.",
+        )
+
+    try:
+        user = _provision_user_in_session(
+            db,
+            username=payload.username,
+            full_name=payload.full_name,
+            role=payload.role,
+            temp_password=raw_pw,
+            section_id=payload.section_id,
+            assigned_section_ids=payload.assigned_section_ids,
+        )
+    except ProblemException:
+        db.rollback()
+        raise
+    except ValueError as exc:
+        db.rollback()
+        status_code = (
+            status.HTTP_409_CONFLICT
+            if "already exists" in str(exc)
+            else status.HTTP_422_UNPROCESSABLE_ENTITY
+        )
+        raise ProblemException(
+            status_code=status_code,
+            title="User Provisioning Failed",
+            detail=str(exc),
+            type_uri="https://green-campus.local/problems/user-provisioning-error",
+        )
+
     record_audit(
-        db,
+        db=db,
+        actor_id=current_admin.user_id,
         action="USER_CREATED",
-        actor_id=current_user.user_id,
         entity_type="users",
-        entity_id=user.user_id,
+        entity_id=str(user.user_id),
         detail={
             "username": user.username,
-            "role": user.role.value,
+            "role": user.role,
             "section_id": user.section_id,
         },
         request=request,
@@ -470,10 +740,10 @@ def create_user(
     db.refresh(user)
 
     return {
-        "user_id": str(user.user_id),
+        "user_id": user.user_id,
         "username": user.username,
         "full_name": user.full_name,
-        "role": user.role.value,
+        "role": user.role,
         "section_id": user.section_id,
         "is_active": user.is_active,
         "must_change_password": user.must_change_password,
@@ -482,1016 +752,861 @@ def create_user(
 
 @router.patch("/users/{user_id}")
 def update_user(
-    user_id: uuid.UUID,
-    payload: UserUpdatePayload,
+    user_id: int,
+    payload: AdminUserUpdateRequest,
     request: Request,
-    current_user: User = Depends(get_current_admin),
     db: Session = Depends(get_db),
-):
+    current_admin: User = Depends(get_current_admin),
+) -> Dict[str, Any]:
     user = db.get(User, user_id)
     if not user:
         raise ProblemException(
-            status_code=404,
-            code="USER_NOT_FOUND",
+            status_code=status.HTTP_404_NOT_FOUND,
+            title="User Not Found",
             detail=f"User {user_id} does not exist.",
+            type_uri="https://green-campus.local/problems/user-not-found",
         )
-
-    now = datetime.now(timezone.utc)
-    changes: dict[str, Any] = {}
 
     if payload.full_name is not None:
         user.full_name = payload.full_name.strip()
-        changes["full_name"] = user.full_name
+
     if payload.role is not None:
+        if payload.role not in VALID_ROLES:
+            raise ProblemException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                title="Invalid Role",
+                detail=f"Role must be one of {sorted(VALID_ROLES)}.",
+            )
         user.role = payload.role
-        changes["role"] = user.role.value
+
     if payload.section_id is not None:
         user.section_id = payload.section_id
-        changes["section_id"] = user.section_id
+
+    if user.role == "ADMIN":
+        user.section_id = None
+    elif user.section_id is None:
+        raise ProblemException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            title="Section Required",
+            detail="Learners and Officers must have a valid section_id.",
+        )
+
+    if payload.assigned_section_ids is not None and user.role == "OFFICER":
+        db.query(OfficerSection).filter(OfficerSection.user_id == user.user_id).delete()
+        sec_ids = set(payload.assigned_section_ids)
+        if user.section_id:
+            sec_ids.add(user.section_id)
+        for sid in sorted(sec_ids):
+            db.add(OfficerSection(user_id=user.user_id, section_id=sid))
+
     if payload.is_active is not None:
         user.is_active = payload.is_active
-        changes["is_active"] = user.is_active
         if not payload.is_active:
-            # FR-AUTH-04 & FR-AUTH-07: Revoke refresh tokens on deactivation
-            db.execute(
-                update(RefreshToken)
-                .where(
-                    RefreshToken.user_id == user.user_id,
-                    RefreshToken.revoked_at.is_(None),
+            # FR-AUTH-04: Revoke active refresh tokens on deactivation
+            now_utc = datetime.now(timezone.utc)
+            tokens = (
+                db.execute(
+                    select(RefreshToken).where(
+                        RefreshToken.user_id == user.user_id,
+                        RefreshToken.revoked_at.is_(None),
+                    )
                 )
-                .values(revoked_at=now)
+                .scalars()
+                .all()
             )
-    if payload.new_password is not None:
-        validate_password_policy(user.username, payload.new_password)
-        user.password_hash = get_password_hash(payload.new_password)
-        user.must_change_password = (
-            payload.must_change_password
-            if payload.must_change_password is not None
-            else True
-        )
-        changes["password_reset"] = True
-        db.execute(
-            update(RefreshToken)
-            .where(
-                RefreshToken.user_id == user.user_id,
-                RefreshToken.revoked_at.is_(None),
-            )
-            .values(revoked_at=now)
-        )
-    elif payload.must_change_password is not None:
-        user.must_change_password = payload.must_change_password
-        changes["must_change_password"] = user.must_change_password
+            for t in tokens:
+                t.revoked_at = now_utc
 
-    user.updated_at = now
+    if payload.reset_password is not None:
+        validate_password_policy(payload.reset_password, user.username)
+        user.password_hash = get_password_hash(payload.reset_password)
+        user.must_change_password = True
+        user.failed_login_count = 0
+        user.locked_until = None
+
+    user.updated_at = datetime.now(timezone.utc)
+
     record_audit(
-        db,
+        db=db,
+        actor_id=current_admin.user_id,
         action="USER_UPDATED",
-        actor_id=current_user.user_id,
         entity_type="users",
-        entity_id=user.user_id,
-        detail=changes,
+        entity_id=str(user.user_id),
+        detail={
+            k: v
+            for k, v in payload.model_dump(exclude_none=True).items()
+            if k != "reset_password"
+        },
         request=request,
     )
     db.commit()
     db.refresh(user)
 
     return {
-        "user_id": str(user.user_id),
+        "user_id": user.user_id,
         "username": user.username,
         "full_name": user.full_name,
-        "role": user.role.value,
+        "role": user.role,
         "section_id": user.section_id,
         "is_active": user.is_active,
         "must_change_password": user.must_change_password,
     }
 
 
-@router.put("/officers/{user_id}/sections")
-def assign_officer_sections(
-    user_id: uuid.UUID,
-    payload: OfficerSectionsPayload,
-    request: Request,
-    current_user: User = Depends(get_current_admin),
-    db: Session = Depends(get_db),
-):
-    officer = db.get(User, user_id)
-    if not officer or officer.role != UserRole.OFFICER:
-        raise ProblemException(
-            status_code=404,
-            code="OFFICER_NOT_FOUND",
-            detail="Target user does not exist or is not an Officer.",
-        )
-
-    unique_ids = sorted(set(payload.section_ids))
-    existing_sections = (
-        db.execute(
-            select(SectionGarden.section_id).where(
-                SectionGarden.section_id.in_(unique_ids)
-            )
-        )
-        .scalars()
-        .all()
-    )
-    if len(existing_sections) != len(unique_ids):
-        raise ProblemException(
-            status_code=422,
-            code="INVALID_SECTION_ID",
-            detail="One or more section_ids do not exist.",
-        )
-
-    db.execute(delete(OfficerSection).where(OfficerSection.user_id == user_id))
-    for sid in unique_ids:
-        db.add(OfficerSection(user_id=user_id, section_id=sid))
-
-    record_audit(
-        db,
-        action="OFFICER_SECTIONS_UPDATED",
-        actor_id=current_user.user_id,
-        entity_type="officer_sections",
-        entity_id=user_id,
-        detail={"section_ids": unique_ids},
-        request=request,
-    )
-    db.commit()
-
-    return {"user_id": str(user_id), "assigned_section_ids": unique_ids}
-
-
 @router.post("/users/import", status_code=status.HTTP_201_CREATED)
 async def bulk_import_users_csv(
     request: Request,
     file: UploadFile = File(...),
-    current_user: User = Depends(get_current_admin),
     db: Session = Depends(get_db),
-):
+    current_admin: User = Depends(get_current_admin),
+) -> Any:
     """
-    FR-AUTH-01, FR-ADM-03:
-    Bulk-imports users via CSV with a row-level validation report and
-    NO partial import of invalid files.
-    Expected columns: username, full_name, role, section_name (or section_id), temporary_password (or password)
+    SRS FR-ADM-04 Atomic CSV User Import:
+      - Expected columns: username, full_name, role, section_name, temporary_password (or temp_password)
+        (optional column: officer_sections - semicolon-separated section names)
+      - Validates ALL rows first; if ANY row fails validation, rolls back the entire
+        batch and returns HTTP 422 with a row-level error list (zero partial imports).
     """
     raw_bytes = await file.read()
     try:
-        text_content = raw_bytes.decode("utf-8-sig")
-    except UnicodeDecodeError as exc:
+        csv_text = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
         raise ProblemException(
-            status_code=400,
-            code="INVALID_CSV_ENCODING",
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            title="Invalid CSV Encoding",
             detail="CSV file must be UTF-8 encoded.",
-        ) from exc
-
-    reader = csv.DictReader(io.StringIO(text_content))
-    if not reader.fieldnames:
-        raise ProblemException(
-            status_code=422,
-            code="EMPTY_CSV",
-            detail="CSV file is missing headers.",
+            type_uri="https://green-campus.local/problems/invalid-csv-encoding",
         )
 
-    sections = db.execute(select(SectionGarden)).scalars().all()
-    sec_by_name = {s.section_name.strip().lower(): s.section_id for s in sections}
-    sec_by_id = {s.section_id: s.section_id for s in sections}
+    reader = csv.DictReader(io.StringIO(csv_text))
+    fieldnames = set(reader.fieldnames or [])
+    base_required = {"username", "full_name", "role", "section_name"}
+    has_pw_col = "temporary_password" in fieldnames or "temp_password" in fieldnames
 
-    existing_usernames = set(
-        db.execute(select(func.lower(User.username))).scalars().all()
-    )
+    if not fieldnames or not base_required.issubset(fieldnames) or not has_pw_col:
+        raise ProblemException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            title="Missing CSV Columns",
+            detail="CSV header must include: username, full_name, role, section_name, temporary_password.",
+            type_uri="https://green-campus.local/problems/invalid-csv-header",
+        )
 
-    seen_in_file: set[str] = set()
-    rows_to_insert: list[dict[str, Any]] = []
-    row_errors: list[dict[str, Any]] = []
+    # Map section_name (case-insensitive) -> section_id
+    all_sections = db.execute(select(SectionGarden)).scalars().all()
+    section_map: Dict[str, int] = {
+        s.section_name.strip().lower(): s.section_id for s in all_sections
+    }
 
-    for row_idx, row in enumerate(reader, start=2):
-        username = (row.get("username") or "").strip()
-        full_name = (row.get("full_name") or "").strip()
-        role_str = (row.get("role") or "LEARNER").strip().upper()
-        sec_name = (row.get("section_name") or "").strip()
-        sec_id_raw = (row.get("section_id") or "").strip()
-        temp_pw = (
-            row.get("temporary_password") or row.get("password") or ""
-        ).strip()
+    rows = list(reader)
+    if not rows:
+        raise ProblemException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            title="Empty CSV File",
+            detail="The uploaded CSV file contains no data rows.",
+            type_uri="https://green-campus.local/problems/empty-csv",
+        )
 
-        if not username:
-            row_errors.append(
-                {"row": row_idx, "username": username, "error": "Missing username"}
-            )
-            continue
+    errors: List[Dict[str, Any]] = []
+    created_usernames: List[str] = []
 
-        uname_lower = username.lower()
-        if uname_lower in existing_usernames or uname_lower in seen_in_file:
-            row_errors.append(
-                {
-                    "row": row_idx,
-                    "username": username,
-                    "error": f"Duplicate username '{username}'",
-                }
-            )
-            continue
-        seen_in_file.add(uname_lower)
+    # Use a nested savepoint so we can validate and provision atomically,
+    # rolling back 100% of rows if even a single row fails.
+    savepoint = db.begin_nested()
+    try:
+        for idx, row in enumerate(rows, start=2):  # Row 1 is header
+            u_name = (row.get("username") or "").strip()
+            f_name = (row.get("full_name") or "").strip()
+            role = (row.get("role") or "").strip().upper()
+            sec_name = (row.get("section_name") or "").strip()
+            temp_pw = (
+                row.get("temporary_password")
+                or row.get("temp_password")
+                or ""
+            ).strip()
+            officer_secs_raw = (row.get("officer_sections") or "").strip()
 
-        if not full_name:
-            row_errors.append(
-                {"row": row_idx, "username": username, "error": "Missing full_name"}
-            )
-            continue
+            if not u_name or not f_name or not role or not temp_pw:
+                errors.append(
+                    {
+                        "row": idx,
+                        "username": u_name,
+                        "error": "username, full_name, role, and temporary_password are required.",
+                    }
+                )
+                continue
 
-        try:
-            role_enum = UserRole(role_str)
-        except ValueError:
-            row_errors.append(
-                {
-                    "row": row_idx,
-                    "username": username,
-                    "error": f"Invalid role '{role_str}'",
-                }
-            )
-            continue
+            sec_id: Optional[int] = None
+            if role in ("LEARNER", "OFFICER"):
+                if not sec_name:
+                    errors.append(
+                        {
+                            "row": idx,
+                            "username": u_name,
+                            "error": f"section_name is required for role '{role}'.",
+                        }
+                    )
+                    continue
+                sec_id = section_map.get(sec_name.lower())
+                if not sec_id:
+                    errors.append(
+                        {
+                            "row": idx,
+                            "username": u_name,
+                            "error": f"Section '{sec_name}' was not found.",
+                        }
+                    )
+                    continue
 
-        try:
-            validate_password_policy(username, temp_pw)
-        except ProblemException as p_exc:
-            row_errors.append(
-                {"row": row_idx, "username": username, "error": p_exc.detail}
-            )
-            continue
+            assigned_sec_ids: List[int] = []
+            if role == "OFFICER" and officer_secs_raw:
+                for extra_sec in [s.strip() for s in officer_secs_raw.split(";") if s.strip()]:
+                    mapped_id = section_map.get(extra_sec.lower())
+                    if not mapped_id:
+                        errors.append(
+                            {
+                                "row": idx,
+                                "username": u_name,
+                                "error": f"Officer assigned section '{extra_sec}' was not found.",
+                            }
+                        )
+                    else:
+                        assigned_sec_ids.append(mapped_id)
 
-        resolved_sec_id: Optional[int] = None
-        if sec_id_raw:
+            if any(e["row"] == idx for e in errors):
+                continue
+
             try:
-                sid = int(sec_id_raw)
-                resolved_sec_id = sec_by_id.get(sid)
-            except ValueError:
-                resolved_sec_id = None
-        elif sec_name:
-            resolved_sec_id = sec_by_name.get(sec_name.lower())
+                row_sp = db.begin_nested()
+                _provision_user_in_session(
+                    db,
+                    username=u_name,
+                    full_name=f_name,
+                    role=role,
+                    temp_password=temp_pw,
+                    section_id=sec_id,
+                    assigned_section_ids=assigned_sec_ids,
+                )
+                row_sp.commit()
+                created_usernames.append(u_name)
+            except ProblemException as p_exc:
+                row_sp.rollback()
+                errors.append(
+                    {
+                        "row": idx,
+                        "username": u_name,
+                        "error": p_exc.detail,
+                    }
+                )
+            except Exception as exc:
+                row_sp.rollback()
+                errors.append(
+                    {
+                        "row": idx,
+                        "username": u_name,
+                        "error": str(exc),
+                    }
+                )
 
-        if role_enum == UserRole.LEARNER and resolved_sec_id is None:
-            row_errors.append(
-                {
-                    "row": row_idx,
-                    "username": username,
-                    "error": f"Unknown or missing section for Learner ('{sec_name or sec_id_raw}')",
-                }
-            )
-            continue
+        if errors:
+            savepoint.rollback()
+        else:
+            savepoint.commit()
+    except Exception:
+        savepoint.rollback()
+        raise
 
-        if role_enum == UserRole.ADMIN and resolved_sec_id is not None:
-            row_errors.append(
-                {
-                    "row": row_idx,
-                    "username": username,
-                    "error": "ADMIN role cannot have a section",
-                }
-            )
-            continue
-
-        rows_to_insert.append(
-            {
-                "username": username,
-                "full_name": full_name,
-                "password_hash": get_password_hash(temp_pw),
-                "role": role_enum,
-                "section_id": resolved_sec_id,
-            }
+    if errors:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            media_type="application/problem+json",
+            content={
+                "type": "https://green-campus.local/problems/csv-import-validation",
+                "title": "CSV Import Validation Failed",
+                "status": status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "detail": f"{len(errors)} row(s) failed validation. Zero users were imported.",
+                "instance": str(request.url.path),
+                "errors": errors,
+            },
         )
-
-    if row_errors:
-        raise ProblemException(
-            status_code=422,
-            code="CSV_VALIDATION_FAILED",
-            detail=f"CSV validation failed on {len(row_errors)} row(s). No users were imported.",
-            extra={"row_errors": row_errors},
-        )
-
-    if not rows_to_insert:
-        raise ProblemException(
-            status_code=422,
-            code="EMPTY_CSV_ROWS",
-            detail="CSV file contains no user rows to import.",
-        )
-
-    created_usernames: list[str] = []
-    for item in rows_to_insert:
-        u = User(
-            username=item["username"],
-            full_name=item["full_name"],
-            password_hash=item["password_hash"],
-            role=item["role"],
-            section_id=item["section_id"],
-            is_active=True,
-            must_change_password=True,
-        )
-        db.add(u)
-        db.flush()
-        if u.role == UserRole.OFFICER and u.section_id is not None:
-            db.add(OfficerSection(user_id=u.user_id, section_id=u.section_id))
-        created_usernames.append(u.username)
 
     record_audit(
-        db,
-        action="USERS_CSV_IMPORTED",
-        actor_id=current_user.user_id,
+        db=db,
+        actor_id=current_admin.user_id,
+        action="USERS_BULK_IMPORTED",
         entity_type="users",
-        detail={"imported_count": len(created_usernames)},
+        entity_id="bulk_csv",
+        detail={
+            "imported_count": len(created_usernames),
+            "usernames": created_usernames,
+        },
         request=request,
     )
     db.commit()
 
     return {
         "imported_count": len(created_usernames),
-        "usernames": created_usernames,
-        "row_errors": [],
+        "created_usernames": created_usernames,
+        "errors": [],
     }
 
 
-# ==============================================================================
-# 4. SYSTEM SETTINGS & AUDIT LOG VIEWER (FR-ADM-04, FR-ADM-06)
-# ==============================================================================
+# ============================================================================
+# 4. System Settings Management (FR-ADM-05)
+# ============================================================================
 @router.get("/settings")
 def get_system_settings(
-    current_user: User = Depends(get_current_admin),
     db: Session = Depends(get_db),
-):
-    rows = db.execute(
-        select(SystemSetting).order_by(SystemSetting.setting_key.asc())
-    ).scalars().all()
+    current_admin: User = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    rows = db.execute(select(SystemSetting)).scalars().all()
     return {
-        "settings": {r.setting_key: r.setting_value for r in rows},
-        "items": [
-            {
-                "setting_key": r.setting_key,
-                "setting_value": r.setting_value,
-                "updated_at": r.updated_at.isoformat(),
-            }
+        "settings": {
+            r.setting_key: r.setting_value.get("value", r.setting_value)
+            if isinstance(r.setting_value, dict)
+            else r.setting_value
             for r in rows
-        ],
+        }
     }
 
 
 @router.patch("/settings")
 def update_system_settings(
-    payload: SettingsUpdatePayload,
+    payload: SystemSettingsUpdateRequest,
     request: Request,
-    current_user: User = Depends(get_current_admin),
     db: Session = Depends(get_db),
-):
-    now = datetime.now(timezone.utc)
-    for k, v in payload.settings.items():
-        setting = db.get(SystemSetting, k)
+    current_admin: User = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    now_utc = datetime.now(timezone.utc)
+    updated_keys: Dict[str, Any] = {}
+
+    for key, val in payload.settings.items():
+        setting = db.get(SystemSetting, key)
+        wrapped_val = val if isinstance(val, dict) and "value" in val else {"value": val}
         if setting:
-            setting.setting_value = v
-            setting.updated_by = current_user.user_id
-            setting.updated_at = now
+            setting.setting_value = wrapped_val
+            setting.updated_by = current_admin.user_id
+            setting.updated_at = now_utc
         else:
-            db.add(
-                SystemSetting(
-                    setting_key=k,
-                    setting_value=v,
-                    updated_by=current_user.user_id,
-                    updated_at=now,
-                )
+            setting = SystemSetting(
+                setting_key=key,
+                setting_value=wrapped_val,
+                updated_by=current_admin.user_id,
+                updated_at=now_utc,
             )
+            db.add(setting)
+        updated_keys[key] = wrapped_val["value"]
 
     record_audit(
-        db,
+        db=db,
+        actor_id=current_admin.user_id,
         action="SYSTEM_SETTINGS_UPDATED",
-        actor_id=current_user.user_id,
         entity_type="system_settings",
-        detail=payload.settings,
+        entity_id="global",
+        detail=updated_keys,
         request=request,
     )
     db.commit()
-    return get_system_settings(current_user=current_user, db=db)
+
+    return {"settings": updated_keys}
 
 
-@router.get("/audit")
-def list_audit_logs(
-    actor_id: Optional[uuid.UUID] = Query(default=None),
-    action: Optional[str] = Query(default=None),
-    entity_type: Optional[str] = Query(default=None),
-    date_from: Optional[date] = Query(default=None),
-    date_to: Optional[date] = Query(default=None),
-    limit: int = Query(default=20, ge=1, le=100),
-    offset: int = Query(default=0, ge=0),
-    current_user: User = Depends(get_current_admin),
+# ============================================================================
+# 5. Endorsement Collusion Report & CSV Data Exports (FR-END-08, FR-ADM-06)
+# ============================================================================
+@router.get("/reports/endorsement-patterns")
+def get_endorsement_collusion_report(
+    month: Optional[str] = Query(None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+    threshold_pct: float = Query(60.0, ge=1.0, le=100.0),
+    min_count: int = Query(1, ge=1),
     db: Session = Depends(get_db),
-):
-    stmt = select(AuditLog, User.username).outerjoin(
-        User, User.user_id == AuditLog.actor_id
+    current_admin: User = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    """
+    SRS FR-END-08: Flags endorser->recipient pairs where the percentage of an
+    endorser's endorsements going to a single recipient meets or exceeds threshold_pct.
+    """
+    stmt = select(
+        Endorsement.endorser_id,
+        Endorsement.recipient_id,
+        func.count(Endorsement.endorsement_id).label("pair_count"),
     )
-    if actor_id is not None:
-        stmt = stmt.where(AuditLog.actor_id == actor_id)
-    if action:
-        stmt = stmt.where(AuditLog.action == action)
-    if entity_type:
-        stmt = stmt.where(AuditLog.entity_type == entity_type)
-    if date_from is not None:
-        stmt = stmt.where(func.date(AuditLog.created_at) >= date_from)
-    if date_to is not None:
-        stmt = stmt.where(func.date(AuditLog.created_at) <= date_to)
+    if month:
+        _, start_utc, end_utc = _parse_month_bounds_utc(month)
+        stmt = stmt.where(
+            Endorsement.created_at >= start_utc,
+            Endorsement.created_at < end_utc,
+        )
 
-    total = db.execute(
-        select(func.count()).select_from(stmt.subquery())
-    ).scalar_one()
+    pair_rows = (
+        db.execute(stmt.group_by(Endorsement.endorser_id, Endorsement.recipient_id)).all()
+    )
 
-    rows = db.execute(
-        stmt.order_by(AuditLog.created_at.desc(), AuditLog.audit_id.desc())
-        .limit(limit)
-        .offset(offset)
-    ).all()
+    totals_by_endorser: Dict[int, int] = {}
+    for r in pair_rows:
+        totals_by_endorser[int(r.endorser_id)] = totals_by_endorser.get(
+            int(r.endorser_id), 0
+        ) + int(r.pair_count)
 
-    items = [
-        {
-            "audit_id": a.audit_id,
-            "actor_id": str(a.actor_id) if a.actor_id else None,
-            "actor_username": uname,
-            "action": a.action,
-            "entity_type": a.entity_type,
-            "entity_id": a.entity_id,
-            "detail": a.detail,
-            "ip_address": str(a.ip_address) if a.ip_address else None,
-            "created_at": a.created_at.isoformat(),
-        }
-        for a, uname in rows
-    ]
-    return {"items": items, "total": total, "limit": limit, "offset": offset}
+    flagged_pairs: List[Dict[str, Any]] = []
+    for r in pair_rows:
+        e_id = int(r.endorser_id)
+        rec_id = int(r.recipient_id)
+        p_count = int(r.pair_count)
+        total_given = totals_by_endorser.get(e_id, 0)
+        if total_given < min_count:
+            continue
+
+        pct = round((p_count / total_given) * 100.0, 2)
+        if pct >= threshold_pct:
+            endorser = db.get(User, e_id)
+            recipient = db.get(User, rec_id)
+            flagged_pairs.append(
+                {
+                    "endorser_id": e_id,
+                    "endorser_username": endorser.username if endorser else str(e_id),
+                    "recipient_id": rec_id,
+                    "recipient_username": recipient.username if recipient else str(rec_id),
+                    "endorsements_to_recipient": p_count,
+                    "total_endorsements_by_endorser": total_given,
+                    "concentration_pct": pct,
+                }
+            )
+
+    flagged_pairs.sort(key=lambda x: (-x["concentration_pct"], -x["endorsements_to_recipient"]))
+    return {
+        "month": month,
+        "threshold_pct": threshold_pct,
+        "flagged_pairs": flagged_pairs,
+    }
 
 
-# ==============================================================================
-# 5. CSV EXPORT & ENDORSEMENT COLLUSION REPORT (FR-ADM-05, FR-END-08)
-# ==============================================================================
 @router.get("/reports/export")
-def export_report_csv(
-    report_type: str = Query(default="logs", pattern="^(logs|leaderboards)$"),
-    date_from: Optional[date] = Query(default=None),
-    date_to: Optional[date] = Query(default=None),
-    current_user: User = Depends(get_current_admin),
+def export_csv_report(
+    report_type: str = Query("logs", description="'logs' or 'leaderboards'"),
     db: Session = Depends(get_db),
-):
-    buf = io.StringIO()
-    writer = csv.writer(buf)
+    current_admin: User = Depends(get_current_admin),
+) -> StreamingResponse:
+    """
+    SRS FR-ADM-06: Exports school eco-logs or section/learner leaderboards as a CSV file.
+    """
+    output = io.StringIO()
+    writer = csv.writer(output)
 
     if report_type == "logs":
         writer.writerow(
             [
                 "log_id",
+                "user_id",
                 "username",
-                "full_name",
-                "section_name",
+                "section_id",
                 "activity_type",
                 "points_value",
-                "activity_date",
                 "status",
+                "activity_date",
+                "ai_status",
+                "ai_confidence",
+                "reviewed_by",
                 "reviewed_at",
+                "created_at",
             ]
         )
-        stmt = (
-            select(
-                EcoLog.log_id,
-                User.username,
-                User.full_name,
-                SectionGarden.section_name,
-                EcoLog.activity_type,
-                EcoLog.points_value,
-                EcoLog.activity_date,
-                EcoLog.status,
-                EcoLog.reviewed_at,
+        rows = (
+            db.execute(
+                select(EcoLog, User.username)
+                .join(User, User.user_id == EcoLog.user_id)
+                .order_by(EcoLog.log_id.asc())
             )
-            .join(User, User.user_id == EcoLog.user_id)
-            .join(SectionGarden, SectionGarden.section_id == EcoLog.section_id)
+            .all()
         )
-        if date_from:
-            stmt = stmt.where(EcoLog.activity_date >= date_from)
-        if date_to:
-            stmt = stmt.where(EcoLog.activity_date <= date_to)
-        rows = db.execute(stmt.order_by(EcoLog.log_id.desc())).all()
-        for r in rows:
+        for log_obj, username in rows:
             writer.writerow(
                 [
-                    r.log_id,
-                    r.username,
-                    r.full_name,
-                    r.section_name,
-                    r.activity_type.value,
-                    r.points_value,
-                    r.activity_date.isoformat(),
-                    r.status.value,
-                    r.reviewed_at.isoformat() if r.reviewed_at else "",
+                    log_obj.log_id,
+                    log_obj.user_id,
+                    username,
+                    log_obj.section_id,
+                    log_obj.activity_type,
+                    log_obj.points_value,
+                    log_obj.status,
+                    log_obj.activity_date.isoformat() if log_obj.activity_date else "",
+                    log_obj.ai_status,
+                    str(log_obj.ai_confidence) if log_obj.ai_confidence is not None else "",
+                    log_obj.reviewed_by or "",
+                    log_obj.reviewed_at.isoformat() if log_obj.reviewed_at else "",
+                    log_obj.created_at.isoformat() if log_obj.created_at else "",
                 ]
             )
-    else:
+        filename = "green_campus_eco_logs.csv"
+    elif report_type == "leaderboards":
         writer.writerow(
             [
+                "section_id",
                 "section_name",
                 "grade_level",
                 "school_year",
-                "username",
-                "full_name",
                 "total_points",
-                "eco_rank",
-                "verified_log_count",
-                "endorsements_received",
+                "garden_stage",
+                "is_active",
             ]
         )
-        rows = db.execute(
-            select(
-                SectionGarden.section_name,
-                SectionGarden.grade_level,
-                SectionGarden.school_year,
-                User.username,
-                User.full_name,
-                EcoProfile.total_points,
-                EcoProfile.eco_rank,
-                EcoProfile.verified_log_count,
-                EcoProfile.endorsements_received,
+        sections = (
+            db.execute(
+                select(SectionGarden).order_by(
+                    SectionGarden.total_points.desc(), SectionGarden.section_id.asc()
+                )
             )
-            .join(User, User.section_id == SectionGarden.section_id)
-            .join(EcoProfile, EcoProfile.user_id == User.user_id)
-            .where(User.role == UserRole.LEARNER)
-            .order_by(
-                SectionGarden.section_name.asc(),
-                EcoProfile.total_points.desc(),
-            )
-        ).all()
-        for r in rows:
+            .scalars()
+            .all()
+        )
+        for s in sections:
             writer.writerow(
                 [
-                    r.section_name,
-                    r.grade_level,
-                    r.school_year,
-                    r.username,
-                    r.full_name,
-                    r.total_points,
-                    r.eco_rank.value,
-                    r.verified_log_count,
-                    r.endorsements_received,
+                    s.section_id,
+                    s.section_name,
+                    s.grade_level,
+                    s.school_year,
+                    s.total_points,
+                    s.garden_stage,
+                    s.is_active,
                 ]
             )
+        filename = "green_campus_leaderboards.csv"
+    else:
+        raise ProblemException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            title="Invalid Report Type",
+            detail="report_type must be either 'logs' or 'leaderboards'.",
+        )
 
-    return Response(
-        content=buf.getvalue(),
+    output.seek(0)
+    return StreamingResponse(
+        iter([output.getvalue()]),
         media_type="text/csv",
-        headers={
-            "Content-Disposition": f'attachment; filename="gce_{report_type}_report.csv"'
-        },
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 
-@router.get("/reports/endorsement-patterns")
-def get_endorsement_collusion_patterns(
-    min_count: int = Query(default=3, ge=1),
-    current_user: User = Depends(get_current_admin),
-    db: Session = Depends(get_db),
-):
-    """
-    FR-END-08:
-    Collusion indicator report identifying Learner pairs who endorse each other
-    with abnormal frequency.
-    """
-    rows = db.execute(
-        text(
-            """
-            SELECT
-                e.endorser_id,
-                u1.username AS endorser_username,
-                u1.full_name AS endorser_name,
-                e.recipient_id,
-                u2.username AS recipient_username,
-                u2.full_name AS recipient_name,
-                s.section_name,
-                COUNT(*) AS endorsement_count,
-                MIN(e.endorsed_on) AS first_endorsed_on,
-                MAX(e.endorsed_on) AS last_endorsed_on
-            FROM endorsements e
-            JOIN users u1 ON u1.user_id = e.endorser_id
-            JOIN users u2 ON u2.user_id = e.recipient_id
-            JOIN section_gardens s ON s.section_id = e.section_id
-            GROUP BY
-                e.endorser_id, u1.username, u1.full_name,
-                e.recipient_id, u2.username, u2.full_name,
-                s.section_name
-            HAVING COUNT(*) >= :min_cnt
-            ORDER BY endorsement_count DESC
-            """
-        ),
-        {"min_cnt": min_count},
-    ).mappings().all()
-
-    items = [
-        {
-            "endorser_id": str(r["endorser_id"]),
-            "endorser_username": r["endorser_username"],
-            "endorser_name": r["endorser_name"],
-            "recipient_id": str(r["recipient_id"]),
-            "recipient_username": r["recipient_username"],
-            "recipient_name": r["recipient_name"],
-            "section_name": r["section_name"],
-            "endorsement_count": int(r["endorsement_count"]),
-            "first_endorsed_on": r["first_endorsed_on"].isoformat(),
-            "last_endorsed_on": r["last_endorsed_on"].isoformat(),
-        }
-        for r in rows
-    ]
-    return {"items": items, "total": len(items), "min_count_threshold": min_count}
-
-
-# ==============================================================================
-# 6. MONTHLY RANKING & PDF CERTIFICATE GENERATOR (FR-CERT-01..10 & Section 5.7)
-# ==============================================================================
-def _compute_monthly_section_ranking(
-    db: Session,
-    month_str: str,
-    top_n: int,
-    ranking_basis: str,
-) -> list[dict[str, Any]]:
-    """
-    SRS Section 5.7 & FR-CERT-01..04:
-    Computes monthly section ranking in Asia/Manila time with deterministic tie-breakers:
-    1. Monthly score DESC (total_points or per_learner_points)
-    2. Distinct participating learners DESC
-    3. Verified logs count DESC
-    4. Earlier timestamp of reaching final point total (last_credit_at ASC)
-    5. section_id ASC
-    Excludes sections with 0 points in the period.
-    """
-    rows = db.execute(
-        text(
-            """
-            WITH log_events AS (
-                SELECT
-                    l.section_id,
-                    l.user_id AS learner_id,
-                    l.points_value:: INTEGER AS pts,
-                    1 AS is_log,
-                    l.reviewed_at AS credited_at
-                FROM eco_logs l
-                WHERE l.status = 'VERIFIED'
-                  AND l.reviewed_at IS NOT NULL
-                  AND TO_CHAR(l.reviewed_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM') = :month_str
-            ),
-            endorsement_events AS (
-                SELECT
-                    e.section_id,
-                    e.recipient_id AS learner_id,
-                    e.points_awarded::INTEGER AS pts,
-                    0 AS is_log,
-                    e.created_at AS credited_at
-                FROM endorsements e
-                WHERE TO_CHAR(e.created_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM') = :month_str
-            ),
-            all_events AS (
-                SELECT * FROM log_events
-                UNION ALL
-                SELECT * FROM endorsement_events
-            ),
-            agg AS (
-                SELECT
-                    section_id,
-                    SUM(pts) AS month_points,
-                    COUNT(DISTINCT CASE WHEN is_log = 1 THEN learner_id END) AS participating_learners,
-                    SUM(is_log) AS verified_logs_count,
-                    MAX(credited_at) AS last_credit_at
-                FROM all_events
-                GROUP BY section_id
-                HAVING SUM(pts) > 0
-            )
-            SELECT
-                s.section_id,
-                s.section_name,
-                s.grade_level,
-                s.school_year,
-                s.garden_stage,
-                a.month_points,
-                a.participating_learners,
-                a.verified_logs_count,
-                a.last_credit_at,
-                GREATEST(
-                    (SELECT COUNT(*) FROM users u WHERE u.section_id = s.section_id AND u.role = 'LEARNER' AND u.is_active = TRUE),
-                    1
-                ) AS active_learner_count
-            FROM agg a
-            JOIN section_gardens s ON s.section_id = a.section_id
-            WHERE s.is_active = TRUE
-            """
-        ),
-        {"month_str": month_str},
-    ).mappings().all()
-
-    scored: list[dict[str, Any]] = []
-    for r in rows:
-        m_pts = int(r["month_points"])
-        l_cnt = int(r["active_learner_count"])
-        per_learner = round(m_pts / l_cnt, 2)
-        primary_score = per_learner if ranking_basis == "PER_LEARNER" else m_pts
-        scored.append(
-            {
-                "section_id": int(r["section_id"]),
-                "section_name": r["section_name"],
-                "grade_level": int(r["grade_level"]),
-                "school_year": r["school_year"],
-                "garden_stage": str(r["garden_stage"]),
-                "month_points": m_pts,
-                "per_learner_points": per_learner,
-                "primary_score": primary_score,
-                "participating_learners": int(r["participating_learners"]),
-                "verified_logs_count": int(r["verified_logs_count"]),
-                "last_credit_at": r["last_credit_at"],
-            }
-        )
-
-    scored.sort(
-        key=lambda x: (
-            -x["primary_score"],
-            -x["participating_learners"],
-            -x["verified_logs_count"],
-            x["last_credit_at"],
-            x["section_id"],
-        )
-    )
-
-    winners = []
-    for idx, item in enumerate(scored[:top_n], start=1):
-        winners.append(
-            {
-                "placement": idx,
-                "section_id": item["section_id"],
-                "section_name": item["section_name"],
-                "grade_level": item["grade_level"],
-                "school_year": item["school_year"],
-                "garden_stage": item["garden_stage"],
-                "total_points": item["month_points"],
-                "per_learner_points": item["per_learner_points"],
-                "ranking_basis": ranking_basis,
-                "participating_learners": item["participating_learners"],
-                "verified_logs_count": item["verified_logs_count"],
-                "last_credit_at": item["last_credit_at"].isoformat()
-                if item["last_credit_at"]
-                else None,
-            }
-        )
-    return winners
-
-
+# ============================================================================
+# 6. Monthly PDF Certificates (FR-CERT-01..10 & Section 5.7)
+# ============================================================================
 @router.get("/certificates/ranking")
-def preview_monthly_certificate_ranking(
+@router.get("/certificates/preview")
+def preview_monthly_certificates(
     month: str = Query(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
-    top_n: Optional[int] = Query(default=None, ge=1, le=10),
-    ranking_basis: Optional[str] = Query(
-        default=None, pattern=r"^(TOTAL_POINTS|PER_LEARNER)$"
-    ),
-    current_user: User = Depends(get_current_admin),
+    ranking_basis: str = Query("TOTAL_POINTS"),
+    top_n: Optional[int] = Query(None, ge=1, le=10),
     db: Session = Depends(get_db),
-):
-    if top_n is None:
-        s_top = db.get(SystemSetting, "certificates_top_n")
-        top_n = int(str(s_top.setting_value)) if s_top else 3
-    if ranking_basis is None:
-        s_basis = db.get(SystemSetting, "certificate_ranking_basis")
-        ranking_basis = (
-            str(s_basis.setting_value).strip('"') if s_basis else "TOTAL_POINTS"
-        )
-
-    winners = _compute_monthly_section_ranking(db, month, top_n, ranking_basis)
+    current_admin: User = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    standings = compute_monthly_section_standings(
+        db=db, month_str=month, ranking_basis=ranking_basis, top_n=top_n
+    )
     return {
         "month": month,
-        "top_n": top_n,
         "ranking_basis": ranking_basis,
-        "winners": winners,
+        "top_n": top_n or _get_default_top_n(db),
+        "winners": standings,
+        "standings": standings,
     }
 
 
 @router.post("/certificates", status_code=status.HTTP_201_CREATED)
+@router.post("/certificates/generate", status_code=status.HTTP_201_CREATED)
 def generate_monthly_certificates(
-    payload: CertificateGeneratePayload,
+    payload: CertificateGenerateRequest,
     request: Request,
-    current_user: User = Depends(get_current_admin),
     db: Session = Depends(get_db),
-):
+    current_admin: User = Depends(get_current_admin),
+) -> Dict[str, Any]:
     """
-    FR-CERT-01..10:
-    Generates or reissues monthly A4 Landscape PDF certificates for the top N sections.
-    Idempotent when reissue=False.
+    SRS FR-CERT-04..10 & Section 5.7:
+      - Computes top N sections for the given Manila month (excluding 0-point sections).
+      - Idempotent when reissue=False: returns existing latest certificate for (section_id, period_month)
+        without duplicating rows.
+      - When reissue=True: increments revision (R1 -> R2, etc.) and generates a new PDF.
     """
-    year_int, month_int = map(int, payload.month.split("-"))
-    period_date = date(year_int, month_int, 1)
-    period_label = f"{calendar.month_name[month_int]} {year_int}"
-
-    top_n = payload.top_n
-    if top_n is None:
-        s_top = db.get(SystemSetting, "certificates_top_n")
-        top_n = int(str(s_top.setting_value)) if s_top else 3
-
-    ranking_basis = payload.ranking_basis
-    if ranking_basis is None:
-        s_basis = db.get(SystemSetting, "certificate_ranking_basis")
-        ranking_basis = (
-            str(s_basis.setting_value).strip('"') if s_basis else "TOTAL_POINTS"
-        )
-
-    winners = _compute_monthly_section_ranking(
-        db, payload.month, top_n, ranking_basis
+    period_month, _, _ = _parse_month_bounds_utc(payload.month)
+    standings = compute_monthly_section_standings(
+        db=db,
+        month_str=payload.month,
+        ranking_basis=payload.ranking_basis,
+        top_n=payload.top_n,
     )
-    if not winners:
-        raise ProblemException(
-            status_code=422,
-            code="NO_QUALIFYING_SECTIONS",
-            detail=f"No sections earned > 0 verified points during {payload.month}.",
+
+    yyyymm = payload.month.replace("-", "")
+    certs_dir = settings.STORAGE_DIR / "certificates" / payload.month
+    certs_dir.mkdir(parents=True, exist_ok=True)
+
+    generated_items: List[Dict[str, Any]] = []
+
+    for item in standings:
+        sec_id = item["section_id"]
+        placement = item["placement"]
+
+        existing_latest = (
+            db.execute(
+                select(Certificate)
+                .where(
+                    Certificate.section_id == sec_id,
+                    Certificate.period_month == period_month,
+                )
+                .order_by(Certificate.revision.desc())
+                .limit(1)
+            )
+            .scalars()
+            .first()
         )
 
-    ym_compact = f"{year_int:04d}{month_int:02d}"
-    generated_certs: list[dict[str, Any]] = []
-
-    for w in winners:
-        sec_id = w["section_id"]
-        existing = db.scalars(
-            select(Certificate).where(
-                Certificate.section_id == sec_id,
-                Certificate.period_month == period_date,
-            )
-        ).first()
-
-        if existing and not payload.reissue:
-            # FR-CERT-09: Idempotent return of existing certificate
-            generated_certs.append(
+        if existing_latest and not payload.reissue:
+            generated_items.append(
                 {
-                    "certificate_id": existing.certificate_id,
-                    "certificate_no": existing.certificate_no,
-                    "section_id": existing.section_id,
-                    "section_name": w["section_name"],
-                    "placement": existing.placement,
-                    "total_points": existing.total_points,
-                    "ranking_basis": existing.ranking_basis,
-                    "revision": existing.revision,
-                    "period_month": existing.period_month.isoformat(),
-                    "generated_at": existing.generated_at.isoformat(),
+                    "certificate_id": existing_latest.certificate_id,
+                    "certificate_no": existing_latest.certificate_no,
+                    "section_id": existing_latest.section_id,
+                    "section_name": item["section_name"],
+                    "placement": existing_latest.placement,
+                    "total_points": float(existing_latest.total_points),
+                    "ranking_basis": existing_latest.ranking_basis,
+                    "revision": existing_latest.revision,
                     "reissued": False,
                 }
             )
             continue
 
-        new_revision = (existing.revision + 1) if existing else 1
-        cert_no = f"GCE-{ym_compact}-S{sec_id}-P{w['placement']}-R{new_revision}"
+        next_revision = (existing_latest.revision + 1) if existing_latest else 1
+        cert_no = f"GCE-{yyyymm}-S{sec_id}-P{placement}-R{next_revision}"
+        rel_path = f"certificates/{payload.month}/{cert_no}.pdf"
+        abs_path = settings.STORAGE_DIR / rel_path
 
-        rel_path = generate_certificate_pdf(
+        now_utc = datetime.now(timezone.utc)
+        pdf_bytes = render_certificate_pdf(
             certificate_no=cert_no,
-            section_name=w["section_name"],
-            grade_level=w["grade_level"],
-            school_year=w["school_year"],
-            period_label=period_label,
-            placement=w["placement"],
-            total_points=w["total_points"],
-            ranking_basis=ranking_basis,
-            garden_stage=w["garden_stage"],
-            participating_learners=w["participating_learners"],
-            verified_logs_count=w["verified_logs_count"],
-            revision=new_revision,
+            section_name=item["section_name"],
+            grade_level=item["grade_level"],
+            school_year=item["school_year"],
+            period_month=period_month,
+            placement=placement,
+            total_points=item["ranking_metric"],
+            ranking_basis=payload.ranking_basis,
+            revision=next_revision,
+            issued_at=now_utc,
         )
+        abs_path.write_bytes(pdf_bytes)
 
-        now = datetime.now(timezone.utc)
-        if existing:
-            existing.placement = w["placement"]
-            existing.total_points = w["total_points"]
-            existing.ranking_basis = ranking_basis
-            existing.revision = new_revision
-            existing.certificate_no = cert_no
-            existing.file_path = str(rel_path)
-            existing.generated_by = current_user.user_id
-            existing.generated_at = now
-            cert_obj = existing
-            action_name = "CERTIFICATE_REISSUED"
-        else:
-            cert_obj = Certificate(
-                section_id=sec_id,
-                period_month=period_date,
-                placement=w["placement"],
-                total_points=w["total_points"],
-                ranking_basis=ranking_basis,
-                revision=new_revision,
-                certificate_no=cert_no,
-                file_path=str(rel_path),
-                generated_by=current_user.user_id,
-                generated_at=now,
-            )
-            db.add(cert_obj)
-            db.flush()
-            action_name = "CERTIFICATE_GENERATED"
-
-        record_audit(
-            db,
-            action=action_name,
-            actor_id=current_user.user_id,
-            entity_type="certificates",
-            entity_id=cert_obj.certificate_id,
-            detail={
-                "certificate_no": cert_no,
-                "month": payload.month,
-                "section_id": sec_id,
-                "placement": w["placement"],
-                "revision": new_revision,
-            },
-            request=request,
+        cert_row = Certificate(
+            section_id=sec_id,
+            period_month=period_month,
+            placement=placement,
+            total_points=Decimal(str(item["ranking_metric"])),
+            ranking_basis=payload.ranking_basis,
+            revision=next_revision,
+            certificate_no=cert_no,
+            file_path=rel_path,
+            generated_by=current_admin.user_id,
+            generated_at=now_utc,
         )
+        db.add(cert_row)
+        db.flush()
 
-        generated_certs.append(
+        generated_items.append(
             {
-                "certificate_id": cert_obj.certificate_id,
-                "certificate_no": cert_obj.certificate_no,
-                "section_id": cert_obj.section_id,
-                "section_name": w["section_name"],
-                "placement": cert_obj.placement,
-                "total_points": cert_obj.total_points,
-                "ranking_basis": cert_obj.ranking_basis,
-                "revision": cert_obj.revision,
-                "period_month": cert_obj.period_month.isoformat(),
-                "generated_at": cert_obj.generated_at.isoformat(),
-                "reissued": existing is not None,
+                "certificate_id": cert_row.certificate_id,
+                "certificate_no": cert_row.certificate_no,
+                "section_id": cert_row.section_id,
+                "section_name": item["section_name"],
+                "placement": cert_row.placement,
+                "total_points": float(cert_row.total_points),
+                "ranking_basis": cert_row.ranking_basis,
+                "revision": cert_row.revision,
+                "reissued": bool(existing_latest and payload.reissue),
             }
         )
 
+    record_audit(
+        db=db,
+        actor_id=current_admin.user_id,
+        action="CERTIFICATES_GENERATED",
+        entity_type="certificates",
+        entity_id=payload.month,
+        detail={
+            "month": payload.month,
+            "ranking_basis": payload.ranking_basis,
+            "reissue": payload.reissue,
+            "count": len(generated_items),
+        },
+        request=request,
+    )
     db.commit()
+
     return {
         "month": payload.month,
-        "certificates": generated_certs,
-        "count": len(generated_certs),
+        "ranking_basis": payload.ranking_basis,
+        "certificates": generated_items,
     }
 
 
-@router.get("/certificates/{certificate_id}/download")
-def download_single_certificate(
-    certificate_id: int,
-    current_user: User = Depends(get_current_admin),
+@router.get("/certificates")
+def list_certificates(
+    month: Optional[str] = Query(None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
     db: Session = Depends(get_db),
-):
-    cert = db.get(Certificate, certificate_id)
-    if not cert:
-        raise ProblemException(
-            status_code=404,
-            code="CERTIFICATE_NOT_FOUND",
-            detail=f"Certificate {certificate_id} does not exist.",
+    current_admin: User = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    stmt = (
+        select(Certificate, SectionGarden.section_name)
+        .join(SectionGarden, SectionGarden.section_id == Certificate.section_id)
+        .order_by(
+            Certificate.period_month.desc(),
+            Certificate.placement.asc(),
+            Certificate.revision.desc(),
         )
-
-    sec = db.get(SectionGarden, cert.section_id)
-    sec_slug = (
-        sec.section_name.replace(" ", "-") if sec else f"Section-{cert.section_id}"
     )
-    ym_str = cert.period_month.strftime("%Y-%m")
-    download_name = f"GCE-Certificate-{ym_str}-{sec_slug}-Place{cert.placement}.pdf"
+    if month:
+        period_month, _, _ = _parse_month_bounds_utc(month)
+        stmt = stmt.where(Certificate.period_month == period_month)
 
-    full_path = settings.STORAGE_DIR / cert.file_path
-    if not full_path.exists():
-        raise ProblemException(
-            status_code=404,
-            code="CERTIFICATE_FILE_MISSING",
-            detail="Certificate PDF file is missing on disk.",
-        )
-
-    return FileResponse(
-        path=str(full_path),
-        media_type="application/pdf",
-        filename=download_name,
-    )
+    rows = db.execute(stmt).all()
+    items = [
+        {
+            "certificate_id": c.certificate_id,
+            "certificate_no": c.certificate_no,
+            "section_id": c.section_id,
+            "section_name": sec_name,
+            "period_month": c.period_month.isoformat(),
+            "placement": c.placement,
+            "total_points": float(c.total_points),
+            "ranking_basis": c.ranking_basis,
+            "revision": c.revision,
+            "generated_at": c.generated_at.isoformat() if c.generated_at else None,
+        }
+        for c, sec_name in rows
+    ]
+    return {"items": items, "total": len(items)}
 
 
 @router.get("/certificates/download")
+@router.get("/certificates/download-zip")
 def download_monthly_certificates_zip(
     month: str = Query(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
-    current_user: User = Depends(get_current_admin),
     db: Session = Depends(get_db),
-):
+    current_admin: User = Depends(get_current_admin),
+) -> Response:
     """
-    FR-CERT-08:
-    Downloads all generated certificates for a given month as a .zip archive.
+    SRS FR-CERT-08 / FR-CERT-09: Downloads a ZIP archive containing the latest revision PDF
+    certificate for each top-ranked section in the specified month.
     """
-    year_int, month_int = map(int, month.split("-"))
-    period_date = date(year_int, month_int, 1)
+    period_month, _, _ = _parse_month_bounds_utc(month)
+    certs = (
+        db.execute(
+            select(Certificate)
+            .where(Certificate.period_month == period_month)
+            .order_by(Certificate.placement.asc(), Certificate.revision.desc())
+        )
+        .scalars()
+        .all()
+    )
 
-    certs = db.execute(
-        select(Certificate, SectionGarden.section_name)
-        .join(SectionGarden, SectionGarden.section_id == Certificate.section_id)
-        .where(Certificate.period_month == period_date)
-        .order_by(Certificate.placement.asc())
-    ).all()
+    # Keep latest revision per section_id
+    latest_by_section: Dict[int, Certificate] = {}
+    for c in certs:
+        if c.section_id not in latest_by_section:
+            latest_by_section[c.section_id] = c
 
-    if not certs:
+    if not latest_by_section:
         raise ProblemException(
-            status_code=404,
-            code="NO_CERTIFICATES_FOR_MONTH",
-            detail=f"No certificates have been generated for {month}.",
+            status_code=status.HTTP_404_NOT_FOUND,
+            title="No Certificates Found",
+            detail=f"No generated certificates exist for month {month}.",
+            type_uri="https://green-campus.local/problems/certificates-not-found",
         )
 
-    zip_buf = io.BytesIO()
-    with zipfile.ZipFile(zip_buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for cert_obj, sec_name in certs:
-            full_path = settings.STORAGE_DIR / cert_obj.file_path
-            if full_path.exists():
-                sec_slug = sec_name.replace(" ", "-")
-                arcname = f"GCE-Certificate-{month}-{sec_slug}-Place{cert_obj.placement}.pdf"
-                zf.write(full_path, arcname=arcname)
+    zip_buffer = io.BytesIO()
+    with zipfile.ZipFile(zip_buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for cert in latest_by_section.values():
+            abs_path = settings.STORAGE_DIR / cert.file_path
+            if abs_path.exists():
+                zf.writestr(f"{cert.certificate_no}.pdf", abs_path.read_bytes())
 
-    zip_buf.seek(0)
-    return StreamingResponse(
-        zip_buf,
+    zip_buffer.seek(0)
+    return Response(
+        content=zip_buffer.getvalue(),
         media_type="application/zip",
         headers={
             "Content-Disposition": f'attachment; filename="GCE-Certificates-{month}.zip"'
         },
     )
+
+
+@router.get("/certificates/{certificate_id}/download")
+def download_single_certificate_pdf(
+    certificate_id: int,
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin),
+) -> FileResponse:
+    cert = db.get(Certificate, certificate_id)
+    if not cert:
+        raise ProblemException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            title="Certificate Not Found",
+            detail=f"Certificate {certificate_id} does not exist.",
+            type_uri="https://green-campus.local/problems/certificate-not-found",
+        )
+
+    abs_path = settings.STORAGE_DIR / cert.file_path
+    if not abs_path.exists():
+        raise ProblemException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            title="Certificate File Missing",
+            detail=f"PDF file for certificate {cert.certificate_no} was not found on disk.",
+            type_uri="https://green-campus.local/problems/certificate-file-missing",
+        )
+
+    return FileResponse(
+        path=str(abs_path),
+        media_type="application/pdf",
+        filename=f"{cert.certificate_no}.pdf",
+    )
+
+
+# ============================================================================
+# 7. Audit Log Viewer (FR-ADM-07)
+# ============================================================================
+@router.get("/audit")
+@router.get("/audit-logs")
+def list_audit_logs(
+    action: Optional[str] = Query(None),
+    actor_id: Optional[int] = Query(None),
+    limit: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    count_stmt = select(func.count(AuditLog.audit_id))
+    stmt = (
+        select(AuditLog, User.username)
+        .outerjoin(User, User.user_id == AuditLog.actor_id)
+        .order_by(AuditLog.audit_id.desc())
+        .limit(limit)
+    )
+    if action:
+        count_stmt = count_stmt.where(AuditLog.action == action)
+        stmt = stmt.where(AuditLog.action == action)
+    if actor_id is not None:
+        count_stmt = count_stmt.where(AuditLog.actor_id == actor_id)
+        stmt = stmt.where(AuditLog.actor_id == actor_id)
+
+    total_count = int(db.execute(count_stmt).scalar_one() or 0)
+    rows = db.execute(stmt).all()
+    items = [
+        {
+            "audit_id": a.audit_id,
+            "actor_id": a.actor_id,
+            "actor_username": username,
+            "action": a.action,
+            "entity_type": a.entity_type,
+            "entity_id": a.entity_id,
+            "detail": a.detail,
+            "ip_address": str(a.ip_address) if a.ip_address else None,
+            "created_at": a.created_at.isoformat() if a.created_at else None,
+        }
+        for a, username in rows
+    ]
+    return {"items": items, "total": total_count}
