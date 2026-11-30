@@ -317,7 +317,7 @@ def test_module_4_verification_endorsements_gamification_and_notifications(
         User,
         UserRole,
     )
-    from app.core.security import get_hash_password
+    from app.core.security import get_password_hash
 
     def _make_png(color=(10, 180, 40)) -> bytes:
         buf = io.BytesIO()
@@ -335,7 +335,6 @@ def test_module_4_verification_endorsements_gamification_and_notifications(
 
     learner1 = User(
         username=f"m4_l1_{suffix}",
-        email=f"m4_l1_{suffix}@school.edu.ph",
         full_name="Learner One",
         password_hash=get_password_hash("ValidPass#123"),
         role=UserRole.LEARNER,
@@ -345,7 +344,6 @@ def test_module_4_verification_endorsements_gamification_and_notifications(
     )
     learner2 = User(
         username=f"m4_l2_{suffix}",
-        email=f"m4_l2_{suffix}@school.edu.ph",
         full_name="Learner Two",
         password_hash=get_password_hash("ValidPass#123"),
         role=UserRole.LEARNER,
@@ -355,7 +353,6 @@ def test_module_4_verification_endorsements_gamification_and_notifications(
     )
     officer = User(
         username=f"m4_off_{suffix}",
-        email=f"m4_off_{suffix}@school.edu.ph",
         full_name="Section Officer",
         password_hash=get_password_hash("ValidPass#123"),
         role=UserRole.OFFICER,
@@ -367,7 +364,7 @@ def test_module_4_verification_endorsements_gamification_and_notifications(
     db_session.flush()
 
     db_session.add(
-        OfficerSection(officer_id=officer.user_id, section_id=section.section_id)
+        OfficerSection(user_id=officer.user_id, section_id=section.section_id)
     )
     db_session.commit()
 
@@ -382,6 +379,12 @@ def test_module_4_verification_endorsements_gamification_and_notifications(
     t_l1 = token_for(learner1.username)
     t_l2 = token_for(learner2.username)
     t_off = token_for(officer.username)
+
+    # Verify Cookie-based auth works with gce_access_token cookie (no Authorization header)
+    client.cookies.set("gce_access_token", t_l1)
+    cookie_prof = client.get("/api/v1/profiles/me")
+    assert cookie_prof.status_code == 200
+    client.cookies.clear()
 
     # 1. Learner 1 submits two logs: one HIGH confidence and one LOW confidence
     img1 = _make_png(color=(10, 180, 40))
@@ -466,7 +469,7 @@ def test_module_4_verification_endorsements_gamification_and_notifications(
     )
     assert prof_res.status_code == 200
     assert prof_res.json()["total_points"] == 21
-    assert prof_res.json()["current_rank"] == "Eco_Seed"
+    assert prof_res.json()["eco_rank"] == "Eco_Seed"
 
     # 8. Check Section Garden & Leaderboard & Standings
     garden_res = client.get(

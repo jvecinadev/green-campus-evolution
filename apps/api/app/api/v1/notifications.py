@@ -18,10 +18,6 @@ def list_notifications(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """
-    FR-NOT-01, FR-NOT-02:
-    Returns paginated in-app notifications for the current user and unread badge count.
-    """
     stmt = select(Notification).where(Notification.user_id == current_user.user_id)
     if unread_only:
         stmt = stmt.where(Notification.is_read.is_(False))
@@ -47,9 +43,9 @@ def list_notifications(
         {
             "notification_id": n.notification_id,
             "type": n.type,
-            "title": n.title,
-            "body": n.body,
-            "ref_log_id": n.ref_log_id,
+            "payload": n.payload,
+            "title": n.payload.get("title") if isinstance(n.payload, dict) else None,
+            "body": n.payload.get("body") if isinstance(n.payload, dict) else None,
             "is_read": n.is_read,
             "created_at": n.created_at.isoformat(),
         }
@@ -71,10 +67,6 @@ def mark_notification_read(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """
-    FR-NOT-03:
-    Marks a single notification belonging to the current user as read.
-    """
     notif = db.execute(
         select(Notification).where(
             Notification.notification_id == notification_id,
@@ -86,7 +78,6 @@ def mark_notification_read(
         raise ProblemException(
             status_code=404,
             code="NOTIFICATION_NOT_FOUND",
-            title="Notification Not Found",
             detail=f"Notification {notification_id} does not exist.",
         )
 
@@ -100,10 +91,6 @@ def mark_all_notifications_read(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """
-    FR-NOT-03:
-    Marks all unread notifications belonging to the current user as read.
-    """
     res = db.execute(
         update(Notification)
         .where(

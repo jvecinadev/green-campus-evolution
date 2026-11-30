@@ -4,24 +4,27 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, func, select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.exceptions import ProblemException
-from app.core.security import get_current_user, require_roles
+from app.core.security import (
+    get_current_officer,
+    get_current_officer_or_admin,
+    get_officer_section_ids,
+)
 from app.models.models import (
+    PRESET_REJECTION_REASONS,
     ActivityType,
     EcoLog,
     LogStatus,
     Notification,
-    OfficerSection,
     SectionGarden,
     SystemSetting,
     User,
     UserRole,
 )
-from app.schemas.schemas import PRESET_REJECTION_REASONS
 from app.services.audit_service import log_audit_event
 
 router = APIRouter(prefix="/verification", tags=["Verification Queue"])
@@ -42,7 +45,7 @@ def _get_ai_thresholds(db: Session) -> tuple[Decimal, Decimal]:
             SystemSetting.setting_key.in_(["ai_high_threshold", "ai_review_threshold"])
         )
     ).scalars().all()
-    mapping = {r.setting_key: r.setting_value for r in rows}
+    mapping = {r.setting_key: str(r.setting_value) for r in rows}
     high = Decimal(mapping.get("ai_high_threshold", "0.750"))
     review = Decimal(mapping.get("ai_review_threshold", "0.400"))
     return high, review
@@ -61,13 +64,6 @@ def _resolve_ai_band(
     if ai_confidence >= review_threshold:
         return "REVIEW"
     return "LOW"
-
-
-def _get_officer_section_ids(db: Session, officer_id) -> set[int]:
-    rows = db.execute(
-        select(OfficerSection.section_id).where(OfficerSection.officer_id == officer_id)
-    ).scalars().all()
-    return set(rows)
 
 
 def _is_cross_learner_duplicate(db: Session, log: EcoLog) -> bool:
@@ -93,16 +89,9 @@ def get_verification_queue(
     sort_order: str = Query(default="asc", pattern="^(asc|desc)$"),
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
-    current_user: User = Depends(require_roles(UserRole.OFFICER, UserRole.ADMIN)),
+    current_user: User = Depends(get_current_officer_or_admin),
     db: Session = Depends(get_db),
 ):
-    """
-    FR-VER-01..03, FR-VER-08:
-    - Officers see logs from their assigned sections.
-    - Admins have read-only access to all sections.
-    - Supports filtering by section, activity_type, ai_band, date range, and sorting.
-    - Highlights logs pending for more than 3 days (is_overdue = True).
-    """
     high_thresh, review_thresh = _get_ai_thresholds(db)
 
     stmt = (
@@ -113,14 +102,13 @@ def get_verification_queue(
     )
 
     if current_user.role == UserRole.OFFICER:
-        assigned_ids = _get_officer_section_ids(db, current_user.user_id)
+        assigned_ids = get_officer_section_ids(db, current_user)
         if not assigned_ids:
             return {"items": [], "total": 0, "limit": limit, "offset": offset}
         if section_id is not None and section_id not in assigned_ids:
             raise ProblemException(
                 status_code=403,
                 code="FORBIDDEN_SECTION",
-                title="Forbidden Section",
                 detail="You are not assigned to this section.",
             )
         stmt = stmt.where(EcoLog.section_id.in_(assigned_ids))
@@ -214,30 +202,22 @@ def get_verification_queue(
 def approve_log(
     log_id: int,
     request: Request,
-    current_user: User = Depends(require_roles(UserRole.OFFICER)),
+    current_user: User = Depends(get_current_officer),
     db: Session = Depends(get_db),
 ):
-    """
-    FR-VER-04, FR-VER-05, BR-07:
-    - Officer only (assigned section).
-    - Cannot approve own submission.
-    - Conditional update WHERE log_id = :id AND status = 'PENDING'; 0 rows -> HTTP 409.
-    """
     log_obj = db.get(EcoLog, log_id)
     if not log_obj:
         raise ProblemException(
             status_code=404,
             code="LOG_NOT_FOUND",
-            title="Log Not Found",
             detail=f"Eco-log {log_id} does not exist.",
         )
 
-    assigned_ids = _get_officer_section_ids(db, current_user.user_id)
+    assigned_ids = get_officer_section_ids(db, current_user)
     if log_obj.section_id not in assigned_ids:
         raise ProblemException(
             status_code=403,
             code="FORBIDDEN_SECTION",
-            title="Forbidden Section",
             detail="You can only verify logs from your assigned sections.",
         )
 
@@ -245,7 +225,6 @@ def approve_log(
         raise ProblemException(
             status_code=403,
             code="SELF_REVIEW_FORBIDDEN",
-            title="Self Review Forbidden",
             detail="An officer may never review their own submission (BR-07).",
         )
 
@@ -258,7 +237,6 @@ def approve_log(
         raise ProblemException(
             status_code=409,
             code="ALREADY_REVIEWED",
-            title="Conflict — Already Reviewed",
             detail="This log has already been reviewed by another officer.",
         )
 
@@ -266,9 +244,12 @@ def approve_log(
         Notification(
             user_id=log_obj.user_id,
             type="LOG_VERIFIED",
-            title="Eco-Log Verified!",
-            body=f"Your {log_obj.activity_type.value} log was approved (+{log_obj.points_value} pts).",
-            ref_log_id=log_obj.log_id,
+            payload={
+                "title": "Eco-Log Verified!",
+                "body": f"Your {log_obj.activity_type.value} log was approved (+{log_obj.points_value} pts).",
+                "log_id": log_obj.log_id,
+                "points_value": log_obj.points_value,
+            },
         )
     )
     log_audit_event(
@@ -277,7 +258,7 @@ def approve_log(
         actor_id=current_user.user_id,
         entity_type="eco_logs",
         entity_id=str(log_id),
-        details={"section_id": log_obj.section_id, "points_awarded": log_obj.points_value},
+        details={"section_id": log_obj.section_id, "points_value": log_obj.points_value},
         request=request,
     )
     db.commit()
@@ -297,21 +278,14 @@ def reject_log(
     log_id: int,
     payload: RejectPayload,
     request: Request,
-    current_user: User = Depends(require_roles(UserRole.OFFICER)),
+    current_user: User = Depends(get_current_officer),
     db: Session = Depends(get_db),
 ):
-    """
-    FR-VER-05, FR-VER-06:
-    - Validates preset rejection reason + optional note.
-    - Conditional update WHERE log_id = :id AND status = 'PENDING'; 0 rows -> HTTP 409.
-    - Notifies Learner with the rejection reason.
-    """
     if payload.reason not in PRESET_REJECTION_REASONS:
         raise ProblemException(
             status_code=422,
             code="INVALID_REJECTION_REASON",
-            title="Invalid Rejection Reason",
-            detail=f"Reason must be one of: {', '.join(PRESET_REJECTION_REASONS)}",
+            detail=f"Reason must be one of: {', '.join(sorted(PRESET_REJECTION_REASONS))}",
         )
 
     log_obj = db.get(EcoLog, log_id)
@@ -319,16 +293,14 @@ def reject_log(
         raise ProblemException(
             status_code=404,
             code="LOG_NOT_FOUND",
-            title="Log Not Found",
             detail=f"Eco-log {log_id} does not exist.",
         )
 
-    assigned_ids = _get_officer_section_ids(db, current_user.user_id)
+    assigned_ids = get_officer_section_ids(db, current_user)
     if log_obj.section_id not in assigned_ids:
         raise ProblemException(
             status_code=403,
             code="FORBIDDEN_SECTION",
-            title="Forbidden Section",
             detail="You can only review logs from your assigned sections.",
         )
 
@@ -336,7 +308,6 @@ def reject_log(
         raise ProblemException(
             status_code=403,
             code="SELF_REVIEW_FORBIDDEN",
-            title="Self Review Forbidden",
             detail="An officer may never review their own submission (BR-07).",
         )
 
@@ -359,7 +330,6 @@ def reject_log(
         raise ProblemException(
             status_code=409,
             code="ALREADY_REVIEWED",
-            title="Conflict — Already Reviewed",
             detail="This log has already been reviewed by another officer.",
         )
 
@@ -367,9 +337,12 @@ def reject_log(
         Notification(
             user_id=log_obj.user_id,
             type="LOG_REJECTED",
-            title="Eco-Log Returned",
-            body=f"Your {log_obj.activity_type.value} log was not approved. Reason: {final_reason}",
-            ref_log_id=log_obj.log_id,
+            payload={
+                "title": "Eco-Log Returned",
+                "body": f"Your {log_obj.activity_type.value} log was not approved. Reason: {final_reason}",
+                "log_id": log_obj.log_id,
+                "reason": final_reason,
+            },
         )
     )
     log_audit_event(
@@ -397,16 +370,11 @@ def reject_log(
 def bulk_approve_logs(
     payload: BulkApprovePayload,
     request: Request,
-    current_user: User = Depends(require_roles(UserRole.OFFICER)),
+    current_user: User = Depends(get_current_officer),
     db: Session = Depends(get_db),
 ):
-    """
-    FR-VER-07:
-    - Excludes logs in the LOW AI band and duplicate-flagged logs.
-    - Processes each log in its own savepoint/transaction and reports partial failures.
-    """
     high_thresh, review_thresh = _get_ai_thresholds(db)
-    assigned_ids = _get_officer_section_ids(db, current_user.user_id)
+    assigned_ids = get_officer_section_ids(db, current_user)
 
     approved_ids: list[int] = []
     failed: list[dict] = []
@@ -461,9 +429,12 @@ def bulk_approve_logs(
                     Notification(
                         user_id=log_obj.user_id,
                         type="LOG_VERIFIED",
-                        title="Eco-Log Verified!",
-                        body=f"Your {log_obj.activity_type.value} log was approved (+{log_obj.points_value} pts).",
-                        ref_log_id=log_obj.log_id,
+                        payload={
+                            "title": "Eco-Log Verified!",
+                            "body": f"Your {log_obj.activity_type.value} log was approved (+{log_obj.points_value} pts).",
+                            "log_id": log_obj.log_id,
+                            "points_value": log_obj.points_value,
+                        },
                     )
                 )
                 log_audit_event(

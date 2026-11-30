@@ -143,11 +143,12 @@ def get_current_user_allow_pw_change(
     token: str | None = Depends(oauth2_scheme),
 ) -> User:
     """
-    Authenticate the caller via Bearer JWT. Allows users with
-    `must_change_password=True` so they can access `/auth/change-password`,
-    `/auth/logout`, and `/me`.
+    Authenticate the caller via Bearer JWT OR HttpOnly cookie (`gce_access_token`).
+    Allows users with `must_change_password=True` so they can access
+    `/auth/change-password`, `/auth/logout`, and `/auth/me`.
     """
-    if not token:
+    raw_token = token or request.cookies.get("gce_access_token")
+    if not raw_token:
         raise ProblemException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication credentials were not provided.",
@@ -157,7 +158,7 @@ def get_current_user_allow_pw_change(
 
     try:
         payload = jwt.decode(
-            token,
+            raw_token,
             settings.JWT_SECRET_KEY,
             algorithms=[settings.JWT_ALGORITHM],
         )
@@ -187,6 +188,19 @@ def get_current_user_allow_pw_change(
             code="ACCOUNT_DEACTIVATED",
         )
     return user
+
+
+def require_roles(*allowed_roles: UserRole):
+    def _role_checker(current_user: User = Depends(get_current_user)) -> User:
+        if current_user.role not in allowed_roles:
+            raise ProblemException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                code="INSUFFICIENT_ROLE",
+                detail=f"Role '{current_user.role.value}' is not permitted to perform this action.",
+            )
+        return current_user
+
+    return _role_checker
 
 
 def get_current_user(

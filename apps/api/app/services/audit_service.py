@@ -74,10 +74,10 @@ def log_audit_event(
     *,
     action: str,
     actor_id=None,
-    entity_type: str,
-    entity_id: Optional[str] = None,
-    details: Optional[dict[str, Any]] = None,
-    request: Optional[Request] = None,
+    entity_type: str | None = None,
+    entity_id: str | None = None,
+    details: dict | None = None,
+    request: Request | None = None,
 ) -> AuditLog:
     ip_addr = None
     if request and request.client:
@@ -88,7 +88,7 @@ def log_audit_event(
         action=action,
         entity_type=entity_type,
         entity_id=str(entity_id) if entity_id is not None else None,
-        details=details or {},
+        detail=details or {},
         ip_address=ip_addr,
     )
     db.add(entry)
