@@ -1,25 +1,31 @@
 import enum
-from datetime import datetime
-from typing import Optional
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any, Optional
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
-    CheckConstraint,
+    CHAR,
+    Date,
     DateTime,
     Enum,
     ForeignKey,
     Integer,
+    Numeric,
+    SmallInteger,
     String,
-    UniqueConstraint,
     func,
 )
+from sqlalchemy.dialects.postgresql import INET, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
 
 
 # ==============================================================================
-# PYTHON ENUMS (Mapped 1-to-1 with PostgreSQL CREATE TYPE ... AS ENUM)
+# 5.3 ENUMERATED TYPES
 # ==============================================================================
 class UserRole(str, enum.Enum):
     LEARNER = "LEARNER"
@@ -40,7 +46,19 @@ class LogStatus(str, enum.Enum):
     REJECTED = "REJECTED"
 
 
-# Activity Points Lookup (Matches your PostgreSQL valid_points CHECK constraint)
+class EcoRank(str, enum.Enum):
+    Eco_Seed = "Eco_Seed"
+    Sprout = "Sprout"
+    Forest_Guardian = "Forest_Guardian"
+
+
+class GardenStage(str, enum.Enum):
+    Barren_Plot = "Barren_Plot"
+    Seedling_Bed = "Seedling_Bed"
+    Blooming_Garden = "Blooming_Garden"
+    Eco_Sanctuary = "Eco_Sanctuary"
+
+
 ACTIVITY_POINTS_MAP: dict[ActivityType, int] = {
     ActivityType.Segregation: 5,
     ActivityType.Recycling: 10,
@@ -48,158 +66,308 @@ ACTIVITY_POINTS_MAP: dict[ActivityType, int] = {
     ActivityType.Clean_Up: 20,
 }
 
+PRESET_REJECTION_REASONS: set[str] = {
+    "Photo unclear",
+    "Not an eco-activity",
+    "Does not match the activity type",
+    "Duplicate or reused photo",
+    "Inappropriate content",
+    "Other",
+}
+
 
 # ==============================================================================
-# ORM MODELS
+# 5.4 TABLE DEFINITIONS
 # ==============================================================================
-class Section(Base):
-    __tablename__ = "sections"
+class SectionGarden(Base):
+    __tablename__ = "section_gardens"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    name: Mapped[str] = mapped_column(String(100), nullable=False)
-    grade_level: Mapped[int] = mapped_column(Integer, nullable=False)
+    section_id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    section_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    grade_level: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    school_year: Mapped[str] = mapped_column(String(9), nullable=False)
+    total_points: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    garden_stage: Mapped[GardenStage] = mapped_column(
+        Enum(GardenStage, name="garden_stage_t", create_type=False),
+        nullable=False,
+        default=GardenStage.Barren_Plot,
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
-    # Relationships
-    users: Mapped[list["User"]] = relationship("User", back_populates="section")
-    garden: Mapped[Optional["SectionGarden"]] = relationship(
-        "SectionGarden", back_populates="section", uselist=False
+    learners: Mapped[list["User"]] = relationship("User", back_populates="section")
+
+
+class OfficerSection(Base):
+    __tablename__ = "officer_sections"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    section_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("section_gardens.section_id", ondelete="CASCADE"),
+        primary_key=True,
     )
 
 
 class User(Base):
     __tablename__ = "users"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    username: Mapped[str] = mapped_column(String(150), unique=True, nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    username: Mapped[str] = mapped_column(String(64), nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
-    full_name: Mapped[str] = mapped_column(String(150), nullable=False)
+    full_name: Mapped[str] = mapped_column(String(120), nullable=False)
     role: Mapped[UserRole] = mapped_column(
         Enum(UserRole, name="user_role", create_type=False),
         nullable=False,
-        default=UserRole.LEARNER,
     )
     section_id: Mapped[Optional[int]] = mapped_column(
-        Integer, ForeignKey("sections.id", ondelete="SET NULL"), nullable=True, index=True
+        Integer,
+        ForeignKey("section_gardens.section_id", ondelete="RESTRICT"),
+        nullable=True,
     )
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    must_change_password: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True
     )
-
-    # Relationships
-    section: Mapped[Optional["Section"]] = relationship("Section", back_populates="users")
-    eco_profile: Mapped[Optional["EcoProfile"]] = relationship(
-        "EcoProfile", back_populates="learner", uselist=False
+    failed_login_count: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=0
     )
-    submitted_logs: Mapped[list["EcoLog"]] = relationship(
-        "EcoLog",
-        foreign_keys="[EcoLog.learner_id]",
-        back_populates="learner",
-    )
-    reviewed_logs: Mapped[list["EcoLog"]] = relationship(
-        "EcoLog",
-        foreign_keys="[EcoLog.reviewed_by]",
-        back_populates="reviewer",
-    )
-
-
-class EcoLog(Base):
-    __tablename__ = "eco_logs"
-    __table_args__ = (
-        CheckConstraint(
-            "(activity_type = 'Segregation' AND points_earned = 5) OR "
-            "(activity_type = 'Recycling' AND points_earned = 10) OR "
-            "(activity_type = 'Gardening' AND points_earned = 15) OR "
-            "(activity_type = 'Clean_Up' AND points_earned = 20)",
-            name="valid_points",
-        ),
-    )
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    learner_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    section_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("sections.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    activity_type: Mapped[ActivityType] = mapped_column(
-        Enum(ActivityType, name="activity_type", create_type=False),
-        nullable=False,
-    )
-    photo_path: Mapped[str] = mapped_column(String(255), nullable=False)
-    description: Mapped[Optional[str]] = mapped_column(String(280), nullable=True)
-    status: Mapped[LogStatus] = mapped_column(
-        Enum(LogStatus, name="log_status", create_type=False),
-        default=LogStatus.PENDING,
-        index=True,
-    )
-    points_earned: Mapped[int] = mapped_column(Integer, nullable=False)
-    is_verified: Mapped[bool] = mapped_column(Boolean, default=False)
-    reviewed_by: Mapped[Optional[int]] = mapped_column(
-        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
-    )
-    reviewed_at: Mapped[Optional[datetime]] = mapped_column(
+    locked_until: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    rejection_reason: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    last_login_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
-    # Relationships (Explicit foreign_keys prevents AmbiguousForeignKeysError!)
-    learner: Mapped["User"] = relationship(
-        "User", foreign_keys=[learner_id], back_populates="submitted_logs"
+    section: Mapped[Optional["SectionGarden"]] = relationship(
+        "SectionGarden", back_populates="learners"
     )
-    reviewer: Mapped[Optional["User"]] = relationship(
-        "User", foreign_keys=[reviewed_by], back_populates="reviewed_logs"
+    eco_profile: Mapped[Optional["EcoProfile"]] = relationship(
+        "EcoProfile", back_populates="user", uselist=False
     )
-    endorsements: Mapped[list["Endorsement"]] = relationship(
-        "Endorsement", back_populates="log", cascade="all, delete-orphan"
+    officer_assignments: Mapped[list["OfficerSection"]] = relationship(
+        "OfficerSection", cascade="all, delete-orphan"
     )
 
 
 class EcoProfile(Base):
     __tablename__ = "eco_profiles"
 
-    learner_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="CASCADE"),
+        primary_key=True,
     )
-    eco_points: Mapped[int] = mapped_column(Integer, default=0)
-    eco_rank: Mapped[str] = mapped_column(String(50), default="Eco_Seed")
+    total_points: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    eco_rank: Mapped[EcoRank] = mapped_column(
+        Enum(EcoRank, name="eco_rank_t", create_type=False),
+        nullable=False,
+        default=EcoRank.Eco_Seed,
+    )
+    verified_log_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    endorsements_received: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
 
-    learner: Mapped["User"] = relationship("User", back_populates="eco_profile")
+    user: Mapped["User"] = relationship("User", back_populates="eco_profile")
 
 
-class SectionGarden(Base):
-    __tablename__ = "section_gardens"
+class EcoLog(Base):
+    __tablename__ = "eco_logs"
 
+    log_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="RESTRICT"),
+        nullable=False,
+    )
     section_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("sections.id", ondelete="CASCADE"), primary_key=True
+        Integer,
+        ForeignKey("section_gardens.section_id"),
+        nullable=False,
     )
-    total_section_points: Mapped[int] = mapped_column(Integer, default=0)
-    garden_stage: Mapped[str] = mapped_column(String(50), default="Barren_Plot")
+    activity_type: Mapped[ActivityType] = mapped_column(
+        Enum(ActivityType, name="activity_type", create_type=False),
+        nullable=False,
+    )
+    points_value: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(String(280), nullable=True)
+    photo_path: Mapped[str] = mapped_column(String(255), nullable=False)
+    photo_sha256: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    activity_date: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[LogStatus] = mapped_column(
+        Enum(LogStatus, name="log_status", create_type=False),
+        nullable=False,
+        default=LogStatus.PENDING,
+    )
+    is_verified: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
+    ai_status: Mapped[str] = mapped_column(
+        String(12), nullable=False, default="PENDING"
+    )
+    ai_confidence: Mapped[Optional[Decimal]] = mapped_column(
+        Numeric(4, 3), nullable=True
+    )
+    ai_labels: Mapped[Optional[dict[str, Any] | list[Any]]] = mapped_column(
+        JSONB, nullable=True
+    )
+    ai_model: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)
+    ai_evaluated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    reviewed_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.user_id"), nullable=True
+    )
+    reviewed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    rejection_reason: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
 
-    section: Mapped["Section"] = relationship("Section", back_populates="garden")
+    author: Mapped["User"] = relationship("User", foreign_keys=[user_id])
+    reviewer: Mapped[Optional["User"]] = relationship("User", foreign_keys=[reviewed_by])
+    section: Mapped["SectionGarden"] = relationship("SectionGarden")
 
 
 class Endorsement(Base):
     __tablename__ = "endorsements"
-    __table_args__ = (
-        UniqueConstraint("log_id", "endorser_id", name="endorsements_log_id_endorser_id_key"),
+
+    endorsement_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    log_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("eco_logs.log_id", ondelete="RESTRICT"), nullable=False
+    )
+    endorser_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    recipient_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    section_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("section_gardens.section_id"), nullable=False
+    )
+    points_awarded: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=1)
+    endorsed_on: Mapped[date] = mapped_column(Date, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    log_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("eco_logs.id", ondelete="CASCADE"), nullable=False
+
+class Notification(Base):
+    __tablename__ = "notifications"
+
+    notification_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="CASCADE"),
+        nullable=False,
     )
-    endorser_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    type: Mapped[str] = mapped_column(String(40), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    is_read: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class Certificate(Base):
+    __tablename__ = "certificates"
+
+    certificate_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    section_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("section_gardens.section_id"), nullable=False
+    )
+    period_month: Mapped[date] = mapped_column(Date, nullable=False)
+    placement: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    total_points: Mapped[int] = mapped_column(Integer, nullable=False)
+    ranking_basis: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="TOTAL_POINTS"
+    )
+    revision: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=1)
+    certificate_no: Mapped[str] = mapped_column(String(40), nullable=False, unique=True)
+    file_path: Mapped[str] = mapped_column(String(255), nullable=False)
+    generated_by: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.user_id"), nullable=False
+    )
+    generated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+
+    audit_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    actor_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    action: Mapped[str] = mapped_column(String(60), nullable=False)
+    entity_type: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    entity_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    detail: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB, nullable=True)
+    ip_address: Mapped[Optional[str]] = mapped_column(INET, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class RefreshToken(Base):
+    __tablename__ = "refresh_tokens"
+
+    token_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    token_hash: Mapped[str] = mapped_column(CHAR(64), nullable=False, unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
-    log: Mapped["EcoLog"] = relationship("EcoLog", back_populates="endorsements")
+
+class SystemSetting(Base):
+    __tablename__ = "system_settings"
+
+    setting_key: Mapped[str] = mapped_column(String(60), primary_key=True)
+    setting_value: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
