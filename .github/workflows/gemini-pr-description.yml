@@ -3,6 +3,12 @@ name: Auto PR Description (Gemini)
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Pull Request number to update (leave empty for current PR)'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -20,8 +26,8 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          BASE_REF: ${{ github.base_ref }}
+          PR_NUMBER: ${{ github.event.inputs.pr_number || github.event.pull_request.number }}
+          BASE_REF: ${{ github.base_ref || 'main' }}
         run: |
           if [ -z "$GEMINI_API_KEY" ]; then
             echo "Error: GEMINI_API_KEY secret is missing or empty."
@@ -43,16 +49,57 @@ jobs:
               }]
             }' > payload.json
 
-          curl -s -X POST \
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=$GEMINI_API_KEY" \
-            -H "Content-Type: application/json" \
-            -d @payload.json > response.json
+          # ── Model fallback chain ──────────────────────────────────────────────
+          # Primary model first, then lighter/alternative models as fallbacks.
+          # A 503 "high demand" is often model-specific, so switching models helps.
+          MODELS=(
+            "gemini-3.8-flash"        # Primary (your current model)
+            "gemini-3.5-flash-lite"   # Fallback: lighter, high-throughput
+            "gemini-3.1-pro"          # Fallback: higher quality, often separate capacity
+          )
 
-          BODY=$(jq -r '.candidates[0].content.parts[0].text // empty' response.json)
+          BODY=""
+          HTTP_CODE=000
+
+          for MODEL in "${MODELS[@]}"; do
+            echo "--- Trying model: $MODEL ---"
+
+            # 3 attempts per model with 2s/4s/8s exponential backoff
+            for attempt in 1 2 3; do
+              RESPONSE=$(curl -s -w "\n%{http_code}" --max-time 60 \
+                "https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${GEMINI_API_KEY}" \
+                -H "Content-Type: application/json" \
+                -d @payload.json 2>/dev/null) || RESPONSE=$'\n000'
+
+              HTTP_CODE=$(echo "$RESPONSE" | tail -1)
+              BODY_RAW=$(echo "$RESPONSE" | sed '$d')
+
+              if [ "$HTTP_CODE" = "200" ]; then
+                BODY=$(echo "$BODY_RAW" | jq -r '.candidates[0].content.parts[0].text // empty')
+                break 2   # success — break out of both loops
+              fi
+
+              case "$HTTP_CODE" in
+                429|500|502|503|504|000)
+                  BACKOFF=$((2 ** attempt))
+                  echo "  HTTP $HTTP_CODE on attempt $attempt — retrying in ${BACKOFF}s"
+                  sleep "$BACKOFF"
+                  ;;
+                *)
+                  echo "  HTTP $HTTP_CODE — non-retryable, skipping this model"
+                  break  # move to next model
+                  ;;
+              esac
+            done
+
+            # If we still don't have a body after retries, try the next model
+            if [ -z "$BODY" ]; then
+              echo "  Model $MODEL failed after retries — switching to next fallback"
+            fi
+          done
 
           if [ -z "$BODY" ]; then
-            echo "Gemini API did not return text. Full response:"
-            cat response.json
+            echo "Error: All Gemini models failed after retries."
             exit 1
           fi
 
