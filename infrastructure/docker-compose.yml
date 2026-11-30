@@ -8,12 +8,10 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
       POSTGRES_DB: ${POSTGRES_DB:-green_campus}
     ports:
+      # Maps Windows Host Port 5434 -> Container Port 5432
       - "5434:5432"
     volumes:
-      # Persist database data even if container stops
       - postgres_data:/var/lib/postgresql/data
-      
-      # Auto-run SQL files in strict order on first boot (:ro = read-only)
       - ../database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
       - ../database/triggers.sql:/docker-entrypoint-initdb.d/02-triggers.sql:ro
       - ../database/seed.sql:/docker-entrypoint-initdb.d/03-seed.sql:ro
@@ -23,24 +21,25 @@ services:
       timeout: 5s
       retries: 5
 
-  # Optional: Uncomment this when you want to test Dockerfile.api in Docker!
-  # For local day-to-day coding, running uvicorn natively in apps/api is faster.
-  # api:
-  #   build:
-  #     context: ../apps/api
-  #     dockerfile: ../../infrastructure/Dockerfile.api
-  #   container_name: green_campus_api
-  #   restart: unless-stopped
-  #   ports:
-  #     - "8000:8000"
-  #   environment:
-  #     DATABASE_URL: postgresql://postgres:postgres@db:5432/green_campus
-  #     JWT_SECRET_KEY: super-secret-dev-key-change-in-production-987654321
-  #   volumes:
-  #     - ../apps/api/uploads:/app/uploads
-  #   depends_on:
-  #     db:
-  #       condition: service_healthy
+  api:
+    build:
+      context: ../apps/api
+      dockerfile: ../../infrastructure/Dockerfile.api
+    image: green-campus-api:latest
+    container_name: green_campus_api
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      # Inside Docker's private network, the DB host is 'db' and port is 5432!
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/green_campus
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-super-secret-dev-key-change-in-production-987654321}
+    volumes:
+      # Persist uploaded images on your host machine
+      - ../apps/api/uploads:/app/uploads
+    depends_on:
+      db:
+        condition: service_healthy
 
 volumes:
   postgres_data:
