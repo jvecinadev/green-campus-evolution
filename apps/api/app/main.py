@@ -3,7 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.api.v1 import auth, gamification, logs, notifications, verify
+from app.api.v1 import auth, gamification, logs, notifications, verify, admin
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.exceptions import ProblemException, register_exception_handlers
@@ -30,6 +30,7 @@ app.include_router(logs.router, prefix=settings.API_V1_STR)
 app.include_router(verify.router, prefix=settings.API_V1_STR)
 app.include_router(gamification.router, prefix=settings.API_V1_STR)
 app.include_router(notifications.router, prefix=settings.API_V1_STR)
+app.include_router(admin.router, prefix=settings.API_V1_STR)
 
 
 @app.get(f"{settings.API_V1_STR}/health", tags=["System"])
