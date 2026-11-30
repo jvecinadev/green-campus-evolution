@@ -167,3 +167,76 @@ def test_officer_reject_requires_reason(
     assert good_reject.status_code == 200
     assert good_reject.json()["status"] == "REJECTED"
     assert good_reject.json()["rejection_reason"] == "Photo is blurry, please retake."
+
+def test_gamification_dashboard_leaderboard_and_endorsements(
+    client: TestClient,
+    db_session: Session,
+    test_section: Section,
+    test_learner: User,
+    learner_headers: dict[str, str],
+) -> None:
+    # 1. Check Learner Dashboard (EcoProfile + SectionGarden banner)
+    dash_res = client.get("/api/v1/gamification/dashboard", headers=learner_headers)
+    assert dash_res.status_code == 200
+    dash_data = dash_res.json()
+    assert dash_data["eco_profile"]["eco_points"] == 0
+    assert dash_data["eco_profile"]["eco_rank"] == "Eco_Seed"
+    assert dash_data["section_garden"]["section_id"] == test_section.id
+    assert dash_data["section_garden"]["garden_stage"] == "Barren_Plot"
+
+    # 2. Check Leaderboard
+    lb_res = client.get("/api/v1/gamification/leaderboard", headers=learner_headers)
+    assert lb_res.status_code == 200
+    assert "top_sections" in lb_res.json()
+    assert "top_learners" in lb_res.json()
+
+    # 3. Test Peer Endorsement rules
+    # Learner creates a log
+    files = {"photo": ("garden.png", io.BytesIO(FAKE_PNG_BYTES), "image/png")}
+    create_res = client.post(
+        "/api/v1/logs",
+        data={"activity_type": "Gardening", "description": "Planted ferns"},
+        files=files,
+        headers=learner_headers,
+    )
+    log_id = create_res.json()["id"]
+
+    # Rule A: Cannot endorse own log (400 Bad Request)
+    self_endorse = client.post(
+        f"/api/v1/gamification/logs/{log_id}/endorse",
+        headers=learner_headers,
+    )
+    assert self_endorse.status_code == 400
+
+    # Register a second classmate in the same section to endorse the log
+    reg_res = client.post(
+        "/api/v1/auth/register",
+        json={
+            "username": "88888888888",
+            "password": "password123",
+            "full_name": "Classmate Endorser",
+            "role": "LEARNER",
+            "section_id": test_section.id,
+        },
+    )
+    assert reg_res.status_code == 201
+    login_res = client.post(
+        "/api/v1/auth/login",
+        data={"username": "88888888888", "password": "password123"},
+    )
+    classmate_token = login_res.json()["access_token"]
+    classmate_headers = {"Authorization": f"Bearer {classmate_token}"}
+
+    # Classmate endorses the log -> 201 Created
+    endorse_ok = client.post(
+        f"/api/v1/gamification/logs/{log_id}/endorse",
+        headers=classmate_headers,
+    )
+    assert endorse_ok.status_code == 201
+
+    # Rule B: Classmate tries to endorse the same log twice -> 409 Conflict
+    endorse_dup = client.post(
+        f"/api/v1/gamification/logs/{log_id}/endorse",
+        headers=classmate_headers,
+    )
+    assert endorse_dup.status_code == 409
