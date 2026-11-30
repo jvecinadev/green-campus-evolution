@@ -7,7 +7,7 @@ class Settings(BaseSettings):
     API_V1_STR: str = "/api/v1"
 
     # Database
-    DATABASE_URL: str = "postgresql://postgres:postgres@localhost:5432/green_campus"
+    DATABASE_URL: str = "postgresql://postgres:postgres@localhost:5434/green_campus"
 
     # JWT Security
     JWT_SECRET_KEY: str = "super-secret-dev-key-change-in-production-987654321"
