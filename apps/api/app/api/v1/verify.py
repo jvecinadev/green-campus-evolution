@@ -231,7 +231,12 @@ def approve_log(
     res = db.execute(
         update(EcoLog)
         .where(EcoLog.log_id == log_id, EcoLog.status == LogStatus.PENDING)
-        .values(status=LogStatus.VERIFIED, reviewed_by=current_user.user_id)
+        .values(
+            status=LogStatus.VERIFIED,
+            is_verified=1,
+            reviewed_by=current_user.user_id,
+            reviewed_at=datetime.now(timezone.utc),
+        )
     )
     if res.rowcount == 0:
         raise ProblemException(
@@ -322,7 +327,9 @@ def reject_log(
         .where(EcoLog.log_id == log_id, EcoLog.status == LogStatus.PENDING)
         .values(
             status=LogStatus.REJECTED,
+            is_verified=0,
             reviewed_by=current_user.user_id,
+            reviewed_at=datetime.now(timezone.utc),
             rejection_reason=final_reason,
         )
     )
@@ -419,7 +426,12 @@ def bulk_approve_logs(
                 res = db.execute(
                     update(EcoLog)
                     .where(EcoLog.log_id == log_id, EcoLog.status == LogStatus.PENDING)
-                    .values(status=LogStatus.VERIFIED, reviewed_by=current_user.user_id)
+                    .values(
+                        status=LogStatus.VERIFIED,
+                        is_verified=1,
+                        reviewed_by=current_user.user_id,
+                        reviewed_at=datetime.now(timezone.utc),
+                    )
                 )
                 if res.rowcount == 0:
                     failed.append({"log_id": log_id, "reason": "Log already reviewed"})

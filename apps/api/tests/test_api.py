@@ -507,3 +507,195 @@ def test_module_4_verification_endorsements_gamification_and_notifications(
     )
     assert read_all.status_code == 200
     assert read_all.json()["updated_count"] >= 3
+
+def test_module_5_admin_csv_import_reports_and_pdf_certificates(client, db_session):
+    from datetime import datetime
+    from app.core.config import MANILA_TZ
+    from app.core.security import get_password_hash
+    from app.models.models import (
+        ActivityType,
+        EcoLog,
+        LogStatus,
+        User,
+        UserRole,
+    )
+
+    suffix = uuid.uuid4().hex[:6]
+    admin_user = User(
+        username=f"m5_admin_{suffix}",
+        full_name="System Admin",
+        password_hash=get_password_hash("AdminPass#123"),
+        role=UserRole.ADMIN,
+        section_id=None,
+        is_active=True,
+        must_change_password=False,
+    )
+    db_session.add(admin_user)
+    db_session.commit()
+
+    login_res = client.post(
+        "/api/v1/auth/login",
+        json={"username": admin_user.username, "password": "AdminPass#123"},
+    )
+    assert login_res.status_code == 200
+    admin_headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
+
+    # 1. Create Section via Admin API (FR-ADM-03)
+    sec_res = client.post(
+        "/api/v1/admin/sections",
+        headers=admin_headers,
+        json={
+            "section_name": f"10-Molave-{suffix}",
+            "grade_level": 10,
+            "school_year": "2025-2026",
+        },
+    )
+    assert sec_res.status_code == 201
+    sec_id = sec_res.json()["section_id"]
+    sec_name = sec_res.json()["section_name"]
+
+    # 2. Atomic CSV Import: Invalid CSV (row 2 has weak password) must NOT import row 1!
+    bad_csv = (
+        "username,full_name,role,section_name,temporary_password\n"
+        f"csv_ok_{suffix},Valid Learner,LEARNER,{sec_name},StrongTemp#1\n"
+        f"csv_bad_{suffix},Weak Password Learner,LEARNER,{sec_name},123\n"
+    )
+    bad_import = client.post(
+        "/api/v1/admin/users/import",
+        headers=admin_headers,
+        files={"file": ("bad.csv", bad_csv.encode("utf-8"), "text/csv")},
+    )
+    assert bad_import.status_code == 422
+
+    # Verify csv_ok_{suffix} was NOT partially imported
+    u_check = client.get(
+        f"/api/v1/admin/users?q=csv_ok_{suffix}",
+        headers=admin_headers,
+    )
+    assert u_check.status_code == 200
+    assert u_check.json()["total"] == 0
+
+    # 3. Valid CSV Import succeeds atomically
+    good_csv = (
+        "username,full_name,role,section_name,temporary_password\n"
+        f"csv_u1_{suffix},CSV Learner One,LEARNER,{sec_name},StrongTemp#1\n"
+        f"csv_u2_{suffix},CSV Learner Two,LEARNER,{sec_name},StrongTemp#2\n"
+    )
+    good_import = client.post(
+        "/api/v1/admin/users/import",
+        headers=admin_headers,
+        files={"file": ("good.csv", good_csv.encode("utf-8"), "text/csv")},
+    )
+    assert good_import.status_code == 201
+    assert good_import.json()["imported_count"] == 2
+
+    # 4. Seed a verified log in the current Asia/Manila month so the section qualifies for a certificate
+    learner = (
+        db_session.query(User)
+        .filter(User.username == f"csv_u1_{suffix}")
+        .first()
+    )
+    now_manila = datetime.now(MANILA_TZ)
+    current_month = now_manila.strftime("%Y-%m")
+
+    log_entry = EcoLog(
+        user_id=learner.user_id,
+        section_id=sec_id,
+        activity_type=ActivityType.Clean_Up,
+        points_value=20,
+        description="Campus clean up drive",
+        photo_path="cert_test.png",
+        photo_sha256=uuid.uuid4().hex + uuid.uuid4().hex,
+        activity_date=now_manila.date(),
+    )
+    db_session.add(log_entry)
+    db_session.flush()
+
+    # Create an officer to verify the log
+    officer = User(
+        username=f"m5_off_{suffix}",
+        full_name="M5 Officer",
+        password_hash=get_password_hash("OfficerPass#123"),
+        role=UserRole.OFFICER,
+        section_id=sec_id,
+        is_active=True,
+        must_change_password=False,
+    )
+    db_session.add(officer)
+    db_session.flush()
+
+    log_entry.status = LogStatus.VERIFIED
+    log_entry.is_verified = 1
+    log_entry.reviewed_by = officer.user_id
+    log_entry.reviewed_at = now_manila
+    db_session.commit()
+
+    # 5. Preview Monthly Certificate Ranking (FR-CERT-01..04)
+    rank_res = client.get(
+        f"/api/v1/admin/certificates/ranking?month={current_month}",
+        headers=admin_headers,
+    )
+    assert rank_res.status_code == 200
+    assert len(rank_res.json()["winners"]) >= 1
+
+    # 6. Generate PDF Certificates (FR-CERT-05..09)
+    gen1 = client.post(
+        "/api/v1/admin/certificates",
+        headers=admin_headers,
+        json={"month": current_month, "reissue": False},
+    )
+    assert gen1.status_code == 201
+    certs1 = gen1.json()["certificates"]
+    assert len(certs1) >= 1
+    cert_id = certs1[0]["certificate_id"]
+    assert certs1[0]["revision"] == 1
+
+    # Idempotency check (reissue=False does not increment revision)
+    gen_idem = client.post(
+        "/api/v1/admin/certificates",
+        headers=admin_headers,
+        json={"month": current_month, "reissue": False},
+    )
+    assert gen_idem.status_code == 201
+    assert gen_idem.json()["certificates"][0]["revision"] == 1
+
+    # Reissue check (reissue=True increments revision to 2)
+    gen_reissue = client.post(
+        "/api/v1/admin/certificates",
+        headers=admin_headers,
+        json={"month": current_month, "reissue": True},
+    )
+    assert gen_reissue.status_code == 201
+    assert gen_reissue.json()["certificates"][0]["revision"] == 2
+
+    # 7. Download Single PDF & Monthly ZIP Archive (FR-CERT-08)
+    pdf_res = client.get(
+        f"/api/v1/admin/certificates/{cert_id}/download",
+        headers=admin_headers,
+    )
+    assert pdf_res.status_code == 200
+    assert pdf_res.headers["content-type"] == "application/pdf"
+    assert pdf_res.content.startswith(b"%PDF-")
+
+    zip_res = client.get(
+        f"/api/v1/admin/certificates/download?month={current_month}",
+        headers=admin_headers,
+    )
+    assert zip_res.status_code == 200
+    assert zip_res.headers["content-type"] == "application/zip"
+
+    # 8. Dashboard, CSV Export & Audit Log Viewer (FR-ADM-01..06)
+    dash_res = client.get("/api/v1/admin/dashboard", headers=admin_headers)
+    assert dash_res.status_code == 200
+    assert dash_res.json()["totals"]["verified_logs"] >= 1
+
+    csv_exp = client.get(
+        "/api/v1/admin/reports/export?report_type=logs",
+        headers=admin_headers,
+    )
+    assert csv_exp.status_code == 200
+    assert "text/csv" in csv_exp.headers["content-type"]
+
+    audit_res = client.get("/api/v1/admin/audit", headers=admin_headers)
+    assert audit_res.status_code == 200
+    assert audit_res.json()["total"] >= 1
