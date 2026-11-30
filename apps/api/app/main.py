@@ -34,7 +34,7 @@ app.include_router(notifications.router, prefix=settings.API_V1_STR)
 
 @app.get(f"{settings.API_V1_STR}/health", tags=["System"])
 def liveness_probe():
-    return {"status": "ok", "service": settings.PROJECT_NAME}
+    return {"status": "healthy", "service": settings.PROJECT_NAME}
 
 
 @app.get(f"{settings.API_V1_STR}/ready", tags=["System"])
