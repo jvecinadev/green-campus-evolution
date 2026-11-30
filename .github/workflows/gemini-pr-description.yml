@@ -22,28 +22,38 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           BASE_REF: ${{ github.base_ref }}
-          HEAD_REF: ${{ github.head_ref }}
         run: |
-          DIFF=$(git diff origin/$BASE_REF...HEAD | head -c 15000)
-          COMMITS=$(git log origin/$BASE_REF..HEAD --pretty=format:"- %s")
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "Error: GEMINI_API_KEY secret is missing or empty."
+            exit 1
+          fi
 
-          PROMPT="Write a concise, well-structured GitHub Pull Request description in Markdown with '## Summary' and '## Changes' sections based on these commits and diff.
+          git fetch origin "$BASE_REF"
+          git diff "origin/$BASE_REF...HEAD" | head -c 15000 > diff.txt
+          git log "origin/$BASE_REF..HEAD" --pretty=format:"- %s" > commits.txt
 
-          Commits:
-          $COMMITS
+          jq -n \
+            --rawfile commits commits.txt \
+            --rawfile diff diff.txt \
+            '{
+              contents: [{
+                parts: [{
+                  text: ("Write a concise, well-structured GitHub Pull Request description in Markdown with '\''## Summary'\'' and '\''## Changes'\'' sections based on these commits and diff.\n\nCommits:\n" + $commits + "\n\nDiff:\n" + $diff)
+                }]
+              }]
+            }' > payload.json
 
-          Diff:
-          $DIFF"
-
-          PAYLOAD=$(jq -n --arg text "$PROMPT" '{contents: [{parts: [{text: $text}]}]}')
-
-          RESPONSE=$(curl -s -X POST \
+          curl -s -X POST \
             "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$GEMINI_API_KEY" \
             -H "Content-Type: application/json" \
-            -d "$PAYLOAD")
+            -d @payload.json > response.json
 
-          BODY=$(echo "$RESPONSE" | jq -r '.candidates[0].content.parts[0].text')
+          BODY=$(jq -r '.candidates[0].content.parts[0].text // empty' response.json)
 
-          if [ -n "$BODY" ] && [ "$BODY" != "null" ]; then
-            gh pr edit "$PR_NUMBER" --body "$BODY"
+          if [ -z "$BODY" ]; then
+            echo "Gemini API did not return text. Full response:"
+            cat response.json
+            exit 1
           fi
+
+          gh pr edit "$PR_NUMBER" --body "$BODY"
