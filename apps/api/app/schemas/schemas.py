@@ -81,3 +81,60 @@ class VerificationUpdate(BaseModel):
         if self.action == "REJECT" and (not self.reason or not self.reason.strip()):
             raise ValueError("A rejection reason is required when rejecting an eco log.")
         return self
+
+# ==============================================================================
+# GAMIFICATION, LEADERBOARD & ENDORSEMENT SCHEMAS
+# ==============================================================================
+class EcoProfileResponse(BaseModel):
+    learner_id: int
+    eco_points: int
+    eco_rank: str
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class SectionGardenBannerResponse(BaseModel):
+    section_id: int
+    section_name: str
+    grade_level: int
+    total_section_points: int
+    garden_stage: str
+
+
+class DashboardResponse(BaseModel):
+    """Data payload for the Next.js Dashboard & GardenBanner component."""
+    user: UserResponse
+    eco_profile: Optional[EcoProfileResponse] = None
+    section_garden: Optional[SectionGardenBannerResponse] = None
+
+
+class LearnerLeaderboardEntry(BaseModel):
+    rank_position: int
+    learner_id: int
+    full_name: str
+    section_name: Optional[str] = None
+    eco_points: int
+    eco_rank: str
+
+
+class SectionLeaderboardEntry(BaseModel):
+    rank_position: int
+    section_id: int
+    section_name: str
+    grade_level: int
+    total_section_points: int
+    garden_stage: str
+
+
+class LeaderboardResponse(BaseModel):
+    top_sections: list[SectionLeaderboardEntry]
+    top_learners: list[LearnerLeaderboardEntry]
+
+
+class EndorsementResponse(BaseModel):
+    id: int
+    log_id: int
+    endorser_id: int
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
