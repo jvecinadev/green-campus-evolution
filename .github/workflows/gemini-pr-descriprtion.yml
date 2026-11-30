@@ -1,0 +1,49 @@
+name: Auto PR Description (Gemini)
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  describe-pr:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Generate and Update PR Description
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          DIFF=$(git diff origin/$BASE_REF...HEAD | head -c 15000)
+          COMMITS=$(git log origin/$BASE_REF..HEAD --pretty=format:"- %s")
+
+          PROMPT="Write a concise, well-structured GitHub Pull Request description in Markdown with '## Summary' and '## Changes' sections based on these commits and diff.
+
+          Commits:
+          $COMMITS
+
+          Diff:
+          $DIFF"
+
+          PAYLOAD=$(jq -n --arg text "$PROMPT" '{contents: [{parts: [{text: $text}]}]}')
+
+          RESPONSE=$(curl -s -X POST \
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$GEMINI_API_KEY" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD")
+
+          BODY=$(echo "$RESPONSE" | jq -r '.candidates[0].content.parts[0].text')
+
+          if [ -n "$BODY" ] && [ "$BODY" != "null" ]; then
+            gh pr edit "$PR_NUMBER" --body "$BODY"
+          fi
