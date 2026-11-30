@@ -27,7 +27,21 @@ from app.services.audit_service import record_audit
 
 router = APIRouter(tags=["Authentication"])
 
+ACCESS_COOKIE_NAME = "gce_access_token"
 REFRESH_COOKIE_NAME = "gce_refresh_token"
+
+
+def _set_access_cookie(response: Response, access_token: str) -> None:
+    """FR-AUTH-04: Deliver 15-minute access token in HttpOnly, Secure, SameSite=Lax cookie."""
+    response.set_cookie(
+        key=ACCESS_COOKIE_NAME,
+        value=access_token,
+        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        httponly=True,
+        secure=settings.COOKIE_SECURE,
+        samesite="lax",
+        path="/",
+    )
 
 
 def _set_refresh_cookie(response: Response, raw_token: str) -> None:
@@ -73,12 +87,12 @@ async def login(
     """
     FR-AUTH-02, FR-AUTH-04, FR-AUTH-05:
     Authenticate by username and password, enforce 5-attempt 15-min lockout,
-    issue 15-min JWT access token and 7-day rotating HttpOnly refresh token cookie.
+    issue 15-min JWT access token (in body + HttpOnly cookie) and 7-day rotating
+    HttpOnly refresh token cookie.
     """
     username, password = await _extract_login_credentials(request)
     now = datetime.now(timezone.utc)
 
-    # Case-insensitive username lookup matching uq_users_username index
     user = db.scalars(
         select(User).where(func.lower(User.username) == username.lower())
     ).first()
@@ -113,7 +127,6 @@ async def login(
         db.commit()
         raise generic_error
 
-    # FR-AUTH-05: Check if account is currently locked
     if user.locked_until and user.locked_until > now:
         raise ProblemException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -121,7 +134,6 @@ async def login(
             code="ACCOUNT_LOCKED",
         )
 
-    # Verify password
     if not verify_password(password, user.password_hash):
         user.failed_login_count += 1
         user.updated_at = now
@@ -154,7 +166,6 @@ async def login(
         db.commit()
         raise generic_error
 
-    # Successful authentication: reset lockout counters and record login timestamp
     user.failed_login_count = 0
     user.locked_until = None
     user.last_login_at = now
@@ -180,8 +191,9 @@ async def login(
     )
     db.commit()
 
-    _set_refresh_cookie(response, raw_refresh)
     access_token = create_access_token(user_id=user.user_id, role=user.role)
+    _set_access_cookie(response, access_token)
+    _set_refresh_cookie(response, raw_refresh)
 
     return TokenResponse(
         access_token=access_token,
@@ -234,7 +246,6 @@ def refresh_access_token(
             code="ACCOUNT_DEACTIVATED",
         )
 
-    # Rotate: revoke old refresh token and issue a brand new one
     stored_token.revoked_at = now
     new_raw_refresh, new_hash, new_expires = generate_refresh_token()
     db.add(
@@ -246,8 +257,10 @@ def refresh_access_token(
     )
     db.commit()
 
-    _set_refresh_cookie(response, new_raw_refresh)
     access_token = create_access_token(user_id=user.user_id, role=user.role)
+    _set_access_cookie(response, access_token)
+    _set_refresh_cookie(response, new_raw_refresh)
+
     return TokenResponse(
         access_token=access_token,
         token_type="bearer",
@@ -265,7 +278,7 @@ def logout(
     current_user: User = Depends(get_current_user_allow_pw_change),
     db: Session = Depends(get_db),
 ) -> Response:
-    """FR-AUTH-04: Revoke refresh token on sign-out and clear cookie."""
+    """FR-AUTH-04: Revoke refresh token on sign-out and clear cookies."""
     now = datetime.now(timezone.utc)
     if gce_refresh_token:
         token_hash = hash_refresh_token(gce_refresh_token)
@@ -287,6 +300,7 @@ def logout(
         request=request,
     )
     db.commit()
+    response.delete_cookie(key=ACCESS_COOKIE_NAME, path="/")
     response.delete_cookie(key=REFRESH_COOKIE_NAME, path=f"{settings.API_V1_STR}/auth")
     response.status_code = status.HTTP_204_NO_CONTENT
     return response
@@ -296,6 +310,7 @@ def logout(
 def change_password(
     payload: ChangePasswordRequest,
     request: Request,
+    response: Response,
     current_user: User = Depends(get_current_user_allow_pw_change),
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
@@ -318,7 +333,6 @@ def change_password(
     current_user.must_change_password = False
     current_user.updated_at = now
 
-    # Revoke all existing refresh tokens on password change (FR-AUTH-04)
     db.execute(
         update(RefreshToken)
         .where(
@@ -337,6 +351,7 @@ def change_password(
         request=request,
     )
     db.commit()
+    response.delete_cookie(key=REFRESH_COOKIE_NAME, path=f"{settings.API_V1_STR}/auth")
     return {"message": "Password updated successfully."}
 
 

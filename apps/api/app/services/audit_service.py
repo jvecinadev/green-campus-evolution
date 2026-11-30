@@ -79,17 +79,12 @@ def log_audit_event(
     details: dict | None = None,
     request: Request | None = None,
 ) -> AuditLog:
-    ip_addr = None
-    if request and request.client:
-        ip_addr = request.client.host
-
-    entry = AuditLog(
-        actor_id=actor_id,
+    return record_audit(
+        db,
         action=action,
+        actor_id=actor_id,
         entity_type=entity_type,
-        entity_id=str(entity_id) if entity_id is not None else None,
+        entity_id=entity_id,
         detail=details or {},
-        ip_address=ip_addr,
+        request=request,
     )
-    db.add(entry)
-    return entry
