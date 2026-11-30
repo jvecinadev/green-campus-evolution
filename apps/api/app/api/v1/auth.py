@@ -1,117 +1,373 @@
-from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordRequestForm
-from sqlalchemy import select
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter, Cookie, Depends, Request, Response, status
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.database import get_db
+from app.core.exceptions import ProblemException
 from app.core.security import (
     create_access_token,
-    get_current_user,
+    generate_refresh_token,
+    get_current_user_allow_pw_change,
+    get_officer_section_ids,
     get_password_hash,
+    hash_refresh_token,
+    validate_password_policy,
     verify_password,
 )
-from app.models.models import EcoProfile, Section, User, UserRole
-from app.schemas.schemas import Token, UserCreate, UserResponse
+from app.models.models import RefreshToken, SectionGarden, User
+from app.schemas.schemas import (
+    ChangePasswordRequest,
+    MeResponse,
+    TokenResponse,
+)
+from app.services.audit_service import record_audit
 
-router = APIRouter(prefix="/auth", tags=["Authentication"])
+router = APIRouter(tags=["Authentication"])
+
+REFRESH_COOKIE_NAME = "gce_refresh_token"
 
 
-@router.post("/login", response_model=Token)
-def login(
-    form_data: OAuth2PasswordRequestForm = Depends(),
-    db: Session = Depends(get_db),
-) -> Token:
-    """
-    OAuth2 compatible token login.
-    Use 'username' (LRN for learners, email for staff) and 'password'.
-    """
-    stmt = select(User).where(User.username == form_data.username)
-    user = db.scalars(stmt).first()
+def _set_refresh_cookie(response: Response, raw_token: str) -> None:
+    """FR-AUTH-04: Deliver 7-day refresh token in HttpOnly, Secure, SameSite=Lax cookie."""
+    response.set_cookie(
+        key=REFRESH_COOKIE_NAME,
+        value=raw_token,
+        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
+        httponly=True,
+        secure=settings.COOKIE_SECURE,
+        samesite="lax",
+        path=f"{settings.API_V1_STR}/auth",
+    )
 
-    if not user or not verify_password(form_data.password, user.password_hash):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect username or password",
-            headers={"WWW-Authenticate": "Bearer"},
+
+async def _extract_login_credentials(request: Request) -> tuple[str, str]:
+    """Accepts either JSON or application/x-www-form-urlencoded (OAuth2 Swagger form)."""
+    content_type = request.headers.get("content-type", "")
+    if "application/json" in content_type:
+        body = await request.json()
+        username = str(body.get("username", "")).strip()
+        password = str(body.get("password", ""))
+    else:
+        form = await request.form()
+        username = str(form.get("username", "")).strip()
+        password = str(form.get("password", ""))
+
+    if not username or not password:
+        raise ProblemException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Username and password are required.",
+            code="MALFORMED_INPUT",
         )
+    return username, password
+
+
+@router.post("/auth/login", response_model=TokenResponse)
+async def login(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> TokenResponse:
+    """
+    FR-AUTH-02, FR-AUTH-04, FR-AUTH-05:
+    Authenticate by username and password, enforce 5-attempt 15-min lockout,
+    issue 15-min JWT access token and 7-day rotating HttpOnly refresh token cookie.
+    """
+    username, password = await _extract_login_credentials(request)
+    now = datetime.now(timezone.utc)
+
+    # Case-insensitive username lookup matching uq_users_username index
+    user = db.scalars(
+        select(User).where(func.lower(User.username) == username.lower())
+    ).first()
+
+    generic_error = ProblemException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid username or password.",
+        code="INVALID_CREDENTIALS",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+    if not user:
+        record_audit(
+            db,
+            action="AUTH_LOGIN_FAILED",
+            detail={"username": username, "reason": "unknown_user"},
+            request=request,
+        )
+        db.commit()
+        raise generic_error
 
     if not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Inactive user account",
+        record_audit(
+            db,
+            action="AUTH_LOGIN_FAILED",
+            actor_id=user.user_id,
+            entity_type="user",
+            entity_id=user.user_id,
+            detail={"reason": "inactive_account"},
+            request=request,
+        )
+        db.commit()
+        raise generic_error
+
+    # FR-AUTH-05: Check if account is currently locked
+    if user.locked_until and user.locked_until > now:
+        raise ProblemException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Account is temporarily locked due to multiple failed sign-in attempts. Please try again in 15 minutes.",
+            code="ACCOUNT_LOCKED",
         )
 
-    access_token = create_access_token(subject=user.id, role=user.role)
-    return Token(access_token=access_token, token_type="bearer")
+    # Verify password
+    if not verify_password(password, user.password_hash):
+        user.failed_login_count += 1
+        user.updated_at = now
+        if user.failed_login_count >= settings.MAX_FAILED_LOGIN_ATTEMPTS:
+            user.locked_until = now + timedelta(
+                minutes=settings.LOCKOUT_DURATION_MINUTES
+            )
+            record_audit(
+                db,
+                action="AUTH_ACCOUNT_LOCKED",
+                actor_id=user.user_id,
+                entity_type="user",
+                entity_id=user.user_id,
+                detail={
+                    "failed_attempts": user.failed_login_count,
+                    "locked_until": user.locked_until.isoformat(),
+                },
+                request=request,
+            )
+        else:
+            record_audit(
+                db,
+                action="AUTH_LOGIN_FAILED",
+                actor_id=user.user_id,
+                entity_type="user",
+                entity_id=user.user_id,
+                detail={"failed_attempts": user.failed_login_count},
+                request=request,
+            )
+        db.commit()
+        raise generic_error
 
+    # Successful authentication: reset lockout counters and record login timestamp
+    user.failed_login_count = 0
+    user.locked_until = None
+    user.last_login_at = now
+    user.updated_at = now
 
-@router.post(
-    "/register",
-    response_model=UserResponse,
-    status_code=status.HTTP_201_CREATED,
-)
-def register_user(
-    user_in: UserCreate,
-    db: Session = Depends(get_db),
-) -> User:
-    """
-    Register a new user. If the user is a LEARNER, automatically initializes
-    their row in `eco_profiles` so the PostgreSQL gamification trigger works.
-    """
-    # 1. Check if username already exists
-    existing_user = db.scalars(
-        select(User).where(User.username == user_in.username)
-    ).first()
-    if existing_user:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Username is already registered.",
+    raw_refresh, refresh_hash, expires_at = generate_refresh_token()
+    db.add(
+        RefreshToken(
+            user_id=user.user_id,
+            token_hash=refresh_hash,
+            expires_at=expires_at,
         )
-
-    # 2. Learners and Officers must belong to a valid section
-    if user_in.role in (UserRole.LEARNER, UserRole.OFFICER):
-        if user_in.section_id is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"section_id is required for role {user_in.role.value}.",
-            )
-        section = db.scalars(
-            select(Section).where(Section.id == user_in.section_id)
-        ).first()
-        if not section:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Section with id {user_in.section_id} does not exist.",
-            )
-
-    # 3. Create the User
-    new_user = User(
-        username=user_in.username,
-        password_hash=get_password_hash(user_in.password),
-        full_name=user_in.full_name,
-        role=user_in.role,
-        section_id=user_in.section_id,
     )
-    db.add(new_user)
-    db.flush()  # Generates new_user.id before committing the transaction
 
-    # 4. Initialize EcoProfile for Learners (Required by your triggers.sql!)
-    if new_user.role == UserRole.LEARNER:
-        eco_profile = EcoProfile(
-            learner_id=new_user.id,
-            eco_points=0,
-            eco_rank="Eco_Seed",
-        )
-        db.add(eco_profile)
-
+    record_audit(
+        db,
+        action="AUTH_LOGIN_SUCCESS",
+        actor_id=user.user_id,
+        entity_type="user",
+        entity_id=user.user_id,
+        detail={"role": user.role.value},
+        request=request,
+    )
     db.commit()
-    db.refresh(new_user)
-    return new_user
+
+    _set_refresh_cookie(response, raw_refresh)
+    access_token = create_access_token(user_id=user.user_id, role=user.role)
+
+    return TokenResponse(
+        access_token=access_token,
+        token_type="bearer",
+        expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        must_change_password=user.must_change_password,
+        role=user.role,
+    )
 
 
-@router.get("/me", response_model=UserResponse)
-def read_current_user(
-    current_user: User = Depends(get_current_user),
-) -> User:
-    """Fetch the currently authenticated user's profile."""
-    return current_user
+@router.post("/auth/refresh", response_model=TokenResponse)
+def refresh_access_token(
+    request: Request,
+    response: Response,
+    gce_refresh_token: str | None = Cookie(default=None),
+    db: Session = Depends(get_db),
+) -> TokenResponse:
+    """FR-AUTH-04: Rotate the refresh token and issue a new 15-minute access token."""
+    if not gce_refresh_token:
+        raise ProblemException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token cookie is missing.",
+            code="MISSING_REFRESH_TOKEN",
+        )
+
+    now = datetime.now(timezone.utc)
+    token_hash = hash_refresh_token(gce_refresh_token)
+    stored_token = db.scalars(
+        select(RefreshToken).where(RefreshToken.token_hash == token_hash)
+    ).first()
+
+    if (
+        not stored_token
+        or stored_token.revoked_at is not None
+        or stored_token.expires_at <= now
+    ):
+        raise ProblemException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token is invalid, expired, or already rotated.",
+            code="INVALID_REFRESH_TOKEN",
+        )
+
+    user = db.scalars(
+        select(User).where(User.user_id == stored_token.user_id)
+    ).first()
+    if not user or not user.is_active:
+        raise ProblemException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is deactivated.",
+            code="ACCOUNT_DEACTIVATED",
+        )
+
+    # Rotate: revoke old refresh token and issue a brand new one
+    stored_token.revoked_at = now
+    new_raw_refresh, new_hash, new_expires = generate_refresh_token()
+    db.add(
+        RefreshToken(
+            user_id=user.user_id,
+            token_hash=new_hash,
+            expires_at=new_expires,
+        )
+    )
+    db.commit()
+
+    _set_refresh_cookie(response, new_raw_refresh)
+    access_token = create_access_token(user_id=user.user_id, role=user.role)
+    return TokenResponse(
+        access_token=access_token,
+        token_type="bearer",
+        expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        must_change_password=user.must_change_password,
+        role=user.role,
+    )
+
+
+@router.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
+def logout(
+    request: Request,
+    response: Response,
+    gce_refresh_token: str | None = Cookie(default=None),
+    current_user: User = Depends(get_current_user_allow_pw_change),
+    db: Session = Depends(get_db),
+) -> Response:
+    """FR-AUTH-04: Revoke refresh token on sign-out and clear cookie."""
+    now = datetime.now(timezone.utc)
+    if gce_refresh_token:
+        token_hash = hash_refresh_token(gce_refresh_token)
+        db.execute(
+            update(RefreshToken)
+            .where(
+                RefreshToken.token_hash == token_hash,
+                RefreshToken.user_id == current_user.user_id,
+            )
+            .values(revoked_at=now)
+        )
+
+    record_audit(
+        db,
+        action="AUTH_LOGOUT",
+        actor_id=current_user.user_id,
+        entity_type="user",
+        entity_id=current_user.user_id,
+        request=request,
+    )
+    db.commit()
+    response.delete_cookie(key=REFRESH_COOKIE_NAME, path=f"{settings.API_V1_STR}/auth")
+    response.status_code = status.HTTP_204_NO_CONTENT
+    return response
+
+
+@router.post("/auth/change-password")
+def change_password(
+    payload: ChangePasswordRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user_allow_pw_change),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    """
+    FR-AUTH-03 & FR-AUTH-04:
+    Validate current password, enforce Argon2id & password policy, clear
+    `must_change_password`, and revoke all active refresh tokens for this user.
+    """
+    if not verify_password(payload.current_password, current_user.password_hash):
+        raise ProblemException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect.",
+            code="INVALID_CURRENT_PASSWORD",
+        )
+
+    validate_password_policy(current_user.username, payload.new_password)
+
+    now = datetime.now(timezone.utc)
+    current_user.password_hash = get_password_hash(payload.new_password)
+    current_user.must_change_password = False
+    current_user.updated_at = now
+
+    # Revoke all existing refresh tokens on password change (FR-AUTH-04)
+    db.execute(
+        update(RefreshToken)
+        .where(
+            RefreshToken.user_id == current_user.user_id,
+            RefreshToken.revoked_at.is_(None),
+        )
+        .values(revoked_at=now)
+    )
+
+    record_audit(
+        db,
+        action="AUTH_PASSWORD_CHANGED",
+        actor_id=current_user.user_id,
+        entity_type="user",
+        entity_id=current_user.user_id,
+        request=request,
+    )
+    db.commit()
+    return {"message": "Password updated successfully."}
+
+
+@router.get("/me", response_model=MeResponse)
+@router.get("/auth/me", response_model=MeResponse, include_in_schema=False)
+def get_me(
+    current_user: User = Depends(get_current_user_allow_pw_change),
+    db: Session = Depends(get_db),
+) -> MeResponse:
+    """Appendix A: GET /api/v1/me - Current user, role, and section scope."""
+    section_name: str | None = None
+    if current_user.section_id is not None:
+        sec = db.scalars(
+            select(SectionGarden).where(
+                SectionGarden.section_id == current_user.section_id
+            )
+        ).first()
+        if sec:
+            section_name = sec.section_name
+
+    assigned_ids = sorted(get_officer_section_ids(db, current_user))
+    return MeResponse(
+        user_id=current_user.user_id,
+        username=current_user.username,
+        full_name=current_user.full_name,
+        role=current_user.role,
+        section_id=current_user.section_id,
+        section_name=section_name,
+        assigned_section_ids=assigned_ids,
+        is_active=current_user.is_active,
+        must_change_password=current_user.must_change_password,
+        last_login_at=current_user.last_login_at,
+        created_at=current_user.created_at,
+    )

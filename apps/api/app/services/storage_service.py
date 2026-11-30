@@ -92,7 +92,7 @@ def validate_and_sanitize_photo(file_bytes: bytes) -> tuple[bytes, str, str]:
                 ext = ".jpg"
             else:
                 # Re-encode PNG without text/ancillary chunks
-                clean_ without_meta = Image.new(clean_img.mode, clean_img.size)
+                clean_without_meta = Image.new(clean_img.mode, clean_img.size)
                 clean_without_meta.putdata(list(clean_img.getdata()))
                 clean_without_meta.save(out_buf, format="PNG", optimize=True)
                 ext = ".png"
