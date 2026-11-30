@@ -2,7 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from app.api.v1 import auth, logs, verify
+from app.api.v1 import auth, gamification, logs, verify
 from app.core.config import settings
 
 app = FastAPI(
@@ -34,6 +34,7 @@ app.mount(
 app.include_router(auth.router, prefix=settings.API_V1_STR)
 app.include_router(logs.router, prefix=settings.API_V1_STR)
 app.include_router(verify.router, prefix=settings.API_V1_STR)
+app.include_router(gamification.router, prefix=settings.API_V1_STR)
 
 
 @app.get("/health", tags=["Health"])
