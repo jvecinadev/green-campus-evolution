@@ -15,186 +15,107 @@ import {
   Users,
 } from "lucide-react";
 
-interface LearnerDockItem {
-  label: string;
-  href: string;
-  icon: React.ComponentType<{ className?: string }>;
-  isExactMatch?: boolean;
-  isGardenTheme?: boolean;
-}
-
-const LEFT_DOCK_ITEMS: LearnerDockItem[] = [
-  {
-    label: "Home",
-    href: "/learner/dashboard",
-    icon: LayoutDashboard,
-    isExactMatch: true,
-  },
-  {
-    label: "My Logs",
-    href: "/learner/logs",
-    icon: FileCheck2,
-  },
-];
-
-const RIGHT_DOCK_ITEMS: LearnerDockItem[] = [
-  {
-    label: "Class Feed",
-    href: "/learner/feed",
-    icon: Users,
-  },
-  {
-    label: "Garden",
-    href: "/learner/garden",
-    icon: Sprout,
-    isGardenTheme: true,
-  },
-];
-
 export default function ProtectedLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
-  const [isMobileSidebarOpen, setIsMobileSidebarOpen] =
-    useState<boolean>(false);
-  const currentPathname = usePathname();
-  const { user: authenticatedUser } = useAuth();
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const pathname = usePathname();
+  const { user } = useAuth();
 
-  const isLearnerPortal =
-    String(authenticatedUser?.role || "")
+  const isLearner =
+    String(user?.role || "")
       .toUpperCase()
-      .includes("LEARNER") || currentPathname.startsWith("/learner");
-
-  const isSubmitQuestActive = currentPathname.startsWith("/learner/submit");
-
-  const checkIsDockItemActive = (item: LearnerDockItem): boolean => {
-    if (item.isExactMatch) {
-      return currentPathname === item.href;
-    }
-    return currentPathname.startsWith(item.href);
-  };
+      .includes("LEARNER") || pathname.startsWith("/learner");
 
   return (
     <RoleGuard>
-      {/* 60% Neutral Light Canvas */}
-      <div className="flex min-h-dvh flex-col bg-slate-50 text-slate-900">
-        {/* Top Frosted Header */}
+      <div className="min-h-screen bg-slate-50 flex flex-col">
         <Navbar
-          onToggleMobileMenu={() =>
-            setIsMobileSidebarOpen((previousState) => !previousState)
-          }
+          onToggleMobileMenu={() => setMobileMenuOpen((prev) => !prev)}
         />
-
-        {/* Main Body Shell */}
         <div className="flex flex-1">
           <Sidebar
-            isOpenMobile={isMobileSidebarOpen}
-            onCloseMobile={() => setIsMobileSidebarOpen(false)}
+            isOpenMobile={mobileMenuOpen}
+            onCloseMobile={() => setMobileMenuOpen(false)}
           />
-
           <main
-            className={`min-w-0 flex-1 lg:pl-64 ${
-              isLearnerPortal ? "pb-28 lg:pb-10" : "pb-10"
+            className={`flex-1 lg:pl-64 min-w-0 ${
+              isLearner ? "pb-24 lg:pb-8" : "pb-8"
             }`}
           >
-            <div className="mx-auto w-full max-w-[1600px] p-4 sm:p-6 lg:p-8">
-              {children}
-            </div>
+            <div className="max-w-5xl mx-auto px-6 py-8">{children}</div>
           </main>
         </div>
 
-        {/* ===================================================================
-            MOBILE-FIRST GAMIFIED BOTTOM NAVIGATION DOCK (LEARNERS ONLY)
-        =================================================================== */}
-        {isLearnerPortal && (
+        {/* Mobile Bottom Navigation Bar for Learners */}
+        {isLearner && (
           <nav
             aria-label="Learner mobile navigation"
-            className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200/90 bg-white/95 px-2 pb-2 pt-1.5 backdrop-blur-md shadow-[0_-8px_24px_rgba(0,0,152,0.06)] lg:hidden"
+            className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-[#000098] text-white border-t border-white/20 shadow-lg px-2 py-1.5"
           >
-            <div className="mx-auto grid max-w-md grid-cols-5 items-center gap-1">
-              {/* Left 2 Dock Tabs (Home, My Logs) */}
-              {LEFT_DOCK_ITEMS.map((dockItem) => {
-                const DockIcon = dockItem.icon;
-                const isActive = checkIsDockItemActive(dockItem);
+            <div className="grid grid-cols-5 items-center max-w-md mx-auto">
+              <Link
+                href="/learner/dashboard"
+                className={`flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-bold transition-colors ${
+                  pathname === "/learner/dashboard"
+                    ? "text-[#FFD700]"
+                    : "text-white/80 hover:text-white"
+                }`}
+              >
+                <LayoutDashboard className="w-5 h-5 mb-0.5" />
+                <span>Home</span>
+              </Link>
 
-                return (
-                  <Link
-                    key={dockItem.href}
-                    href={dockItem.href}
-                    aria-current={isActive ? "page" : undefined}
-                    className={`relative flex flex-col items-center justify-center rounded-2xl py-1.5 text-[11px] font-extrabold transition-all active:scale-95 ${
-                      isActive
-                        ? "bg-brand-blue-light/65 text-brand-blue"
-                        : "text-slate-500 hover:text-slate-900"
-                    }`}
-                  >
-                    {isActive && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute -top-1.5 h-1 w-6 rounded-full bg-brand-blue"
-                      />
-                    )}
-                    <DockIcon className="mb-0.5 h-5 w-5" />
-                    <span className="truncate">{dockItem.label}</span>
-                  </Link>
-                );
-              })}
+              <Link
+                href="/learner/logs"
+                className={`flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-bold transition-colors ${
+                  pathname.startsWith("/learner/logs")
+                    ? "text-[#FFD700]"
+                    : "text-white/80 hover:text-white"
+                }`}
+              >
+                <FileCheck2 className="w-5 h-5 mb-0.5" />
+                <span>My Logs</span>
+              </Link>
 
-              {/* Center 10% Brand Gold Raised Action Button (Log Photo) */}
               <div className="flex justify-center">
                 <Link
                   href="/learner/submit"
+                  className="flex flex-col items-center justify-center -mt-5 w-14 h-14 rounded-2xl bg-[#FFD700] text-[#000098] shadow-lg border-2 border-white active:scale-95 transition-transform"
                   aria-label="Log Eco-Action Photo"
-                  aria-current={isSubmitQuestActive ? "page" : undefined}
-                  className={`group -mt-6 flex h-14 w-14 flex-col items-center justify-center rounded-2xl bg-brand-gold text-brand-gold-foreground shadow-lg ring-4 ring-white transition-all active:scale-95 ${
-                    isSubmitQuestActive
-                      ? "ring-brand-blue scale-105 shadow-brand-blue/25"
-                      : "hover:bg-brand-gold-hover"
-                  }`}
                 >
-                  <Camera className="h-6 w-6 stroke-[2.5] text-brand-blue transition-transform group-hover:scale-105" />
-                  <span className="mt-0.5 text-[9px] font-black uppercase leading-none tracking-wider text-slate-950">
-                    Quest
+                  <Camera className="w-6 h-6 stroke-[2.5]" />
+                  <span className="text-[9px] font-black uppercase leading-none mt-0.5">
+                    Log
                   </span>
                 </Link>
               </div>
 
-              {/* Right 2 Dock Tabs (Class Feed, Virtual Garden) */}
-              {RIGHT_DOCK_ITEMS.map((dockItem) => {
-                const DockIcon = dockItem.icon;
-                const isActive = checkIsDockItemActive(dockItem);
+              <Link
+                href="/learner/feed"
+                className={`flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-bold transition-colors ${
+                  pathname.startsWith("/learner/feed")
+                    ? "text-[#FFD700]"
+                    : "text-white/80 hover:text-white"
+                }`}
+              >
+                <Users className="w-5 h-5 mb-0.5" />
+                <span>Feed</span>
+              </Link>
 
-                const activeColorClasses = dockItem.isGardenTheme
-                  ? "bg-emerald-50 text-garden-foliage"
-                  : "bg-brand-blue-light/65 text-brand-blue";
-
-                const activeIndicatorColor = dockItem.isGardenTheme
-                  ? "bg-garden-foliage"
-                  : "bg-brand-blue";
-
-                return (
-                  <Link
-                    key={dockItem.href}
-                    href={dockItem.href}
-                    aria-current={isActive ? "page" : undefined}
-                    className={`relative flex flex-col items-center justify-center rounded-2xl py-1.5 text-[11px] font-extrabold transition-all active:scale-95 ${
-                      isActive
-                        ? activeColorClasses
-                        : "text-slate-500 hover:text-slate-900"
-                    }`}
-                  >
-                    {isActive && (
-                      <span
-                        aria-hidden="true"
-                        className={`absolute -top-1.5 h-1 w-6 rounded-full ${activeIndicatorColor}`}
-                      />
-                    )}
-                    <DockIcon className="mb-0.5 h-5 w-5" />
-                    <span className="truncate">{dockItem.label}</span>
-                  </Link>
-                );
-              })}
+              <Link
+                href="/learner/garden"
+                className={`flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-bold transition-colors ${
+                  pathname.startsWith("/learner/garden")
+                    ? "text-[#FFD700]"
+                    : "text-white/80 hover:text-white"
+                }`}
+              >
+                <Sprout className="w-5 h-5 mb-0.5" />
+                <span>Garden</span>
+              </Link>
             </div>
           </nav>
         )}
