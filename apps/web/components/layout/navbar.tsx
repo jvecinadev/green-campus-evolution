@@ -2,76 +2,89 @@
 
 import React from "react";
 import Link from "next/link";
-import { Leaf, LogOut, Menu, ShieldCheck } from "lucide-react";
 import { useAuth } from "@/context/auth-context";
-import { NotificationsPopover } from "./notifications-popover";
+import { NotificationsPopover } from "@/components/layout/notifications-popover";
+import { Leaf, LogOut, Menu, User } from "lucide-react";
 
 interface NavbarProps {
-  onToggleMobileMenu: () => void;
+  onToggleMobileMenu?: () => void;
+  onOpenMobileMenu?: () => void;
 }
 
-export function Navbar({ onToggleMobileMenu }: NavbarProps) {
-  const { user, logout, getRoleHomePath } = useAuth();
+export function Navbar({
+  onToggleMobileMenu,
+  onOpenMobileMenu,
+}: NavbarProps) {
+  const { user, logout } = useAuth();
+  const handleMenuClick = onToggleMobileMenu || onOpenMobileMenu;
 
   return (
-    <header className="sticky top-0 z-40 flex h-16 w-full items-center justify-between border-b border-white/15 bg-[#000098] px-3 text-white shadow-md sm:px-6">
-      {/* Left: Hamburger (Mobile) + Brand Logo */}
-      <div className="flex items-center gap-2.5 min-w-0">
-        <button
-          type="button"
-          onClick={onToggleMobileMenu}
-          aria-label="Open navigation drawer"
-          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/20 bg-white/10 text-white transition active:scale-95 hover:bg-white/20 lg:hidden"
-        >
-          <Menu className="h-5 w-5" />
-        </button>
+    <header className="sticky top-0 z-30 h-16 w-full bg-[#000098] text-white shadow-md border-b border-white/15">
+      <div className="h-full max-w-[1600px] mx-auto px-3 sm:px-6 flex items-center justify-between gap-2">
+        {/* Left: Hamburger + Brand */}
+        <div className="flex items-center gap-2.5 sm:gap-3">
+          <button
+            type="button"
+            onClick={handleMenuClick}
+            className="lg:hidden p-2 rounded-xl text-white hover:bg-white/15 active:scale-95 transition-all focus:outline-none focus:ring-2 focus:ring-[#FFD700]"
+            aria-label="Toggle navigation menu"
+          >
+            <Menu className="w-6 h-6" />
+          </button>
 
-        <Link
-          href={user ? getRoleHomePath(user.role) : "/"}
-          className="flex items-center gap-2.5 truncate rounded-lg py-1 focus:outline-none focus:ring-2 focus:ring-[#FFD700]"
-        >
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#FFD700] text-[#000098] shadow-sm">
-            <Leaf className="h-5 w-5 fill-current" />
-          </div>
-          <div className="truncate">
-            <span className="block truncate text-sm font-extrabold tracking-tight text-white sm:text-base">
-              Green Campus
-            </span>
-            <span className="block truncate text-[10px] font-bold uppercase tracking-wider text-[#FFD700]">
-              Evolution Tracker
-            </span>
-          </div>
-        </Link>
-      </div>
-
-      {/* Right: Notifications, User Badge & Logout */}
-      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-        <NotificationsPopover />
-
-        {user && (
-          <div className="hidden md:flex items-center gap-2.5 rounded-xl bg-white/10 px-3 py-1.5 border border-white/15">
-            <ShieldCheck className="h-4 w-4 text-[#FFD700] shrink-0" />
-            <div className="text-xs leading-tight">
-              <p className="font-bold text-white truncate max-w-[140px]">
-                {user.full_name}
-              </p>
-              <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#FFD700]">
-                {user.role}
-                {user.section_name ? ` • ${user.section_name}` : ""}
-              </p>
+          <Link
+            href="/"
+            className="flex items-center gap-2.5 group focus:outline-none"
+          >
+            <div className="w-9 h-9 rounded-xl bg-[#FFD700] text-slate-950 flex items-center justify-center shadow-sm font-black shrink-0">
+              <Leaf className="w-5 h-5 fill-emerald-700 text-emerald-950" />
             </div>
+            <div className="leading-tight">
+              <span className="font-extrabold tracking-tight text-sm sm:text-base block text-white">
+                Green Campus
+              </span>
+              <span className="text-[10px] sm:text-xs text-[#FFD700] font-bold tracking-wider uppercase block">
+                Evolution
+              </span>
+            </div>
+          </Link>
+        </div>
+
+        {/* Right: Notifications, Clickable Profile Link & Logout */}
+        {user && (
+          <div className="flex items-center gap-2 sm:gap-3">
+            <NotificationsPopover />
+
+            <Link
+              href="/profile"
+              title="View My Profile & Security"
+              className="flex items-center gap-2 pl-2 border-l border-white/20 hover:opacity-90 transition-opacity"
+            >
+              <div className="hidden sm:flex flex-col items-end leading-tight">
+                <span className="text-xs font-bold text-white truncate max-w-[160px]">
+                  {user.full_name || user.username}
+                </span>
+                <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-[#FFD700] text-slate-950 uppercase tracking-wider mt-0.5">
+                  {user.role}
+                </span>
+              </div>
+
+              <div className="w-8 h-8 rounded-xl bg-white/15 hover:bg-[#FFD700] hover:text-slate-950 flex items-center justify-center text-white font-bold text-xs transition-colors">
+                <User className="w-4 h-4" />
+              </div>
+            </Link>
+
+            <button
+              type="button"
+              onClick={() => logout()}
+              title="Sign out"
+              className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-white/10 hover:bg-red-600 text-white text-xs font-bold transition-colors focus:outline-none focus:ring-2 focus:ring-[#FFD700]"
+            >
+              <LogOut className="w-4 h-4" />
+              <span className="hidden md:inline">Logout</span>
+            </button>
           </div>
         )}
-
-        <button
-          type="button"
-          onClick={logout}
-          aria-label="Sign out"
-          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/25 bg-white/10 px-3 text-xs font-bold text-white transition hover:bg-red-600 hover:border-red-500 focus:outline-none focus:ring-2 focus:ring-[#FFD700]"
-        >
-          <LogOut className="h-4 w-4 text-[#FFD700]" />
-          <span className="hidden sm:inline">Sign Out</span>
-        </button>
       </div>
     </header>
   );
