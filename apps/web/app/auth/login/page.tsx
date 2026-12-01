@@ -5,7 +5,18 @@ import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
-import { AlertTriangle, Leaf, Lock, Loader2, ShieldAlert } from "lucide-react";
+import {
+  AlertTriangle,
+  Leaf,
+  Lock,
+  Loader2,
+  ShieldAlert,
+  User,
+  KeyRound,
+  Eye,
+  EyeOff,
+  Sparkles,
+} from "lucide-react";
 import { apiFetch, ApiError } from "@/lib/api";
 import { useAuth } from "@/context/auth-context";
 import { toast } from "sonner";
@@ -22,6 +33,7 @@ export default function LoginPage() {
   const { refreshUser, getRoleHomePath } = useAuth();
   const [authError, setAuthError] = useState<string | null>(null);
   const [isLockedOut, setIsLockedOut] = useState<boolean>(false);
+  const [showPassword, setShowPassword] = useState<boolean>(false);
 
   const {
     register,
@@ -82,112 +94,177 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-linear-to-br from-brand-blue via-brand-blue-muted to-slate-900 px-4 py-12">
-      <div className="w-full max-w-md overflow-hidden rounded-2xl bg-white shadow-2xl border border-white/10">
-        <div className="bg-brand-blue px-6 py-8 text-center text-white">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-gold text-brand-blue shadow-lg">
-            <Leaf className="h-8 w-8 fill-current" />
-          </div>
-          <h1 className="mt-4 text-2xl font-extrabold tracking-tight">
-            Green Campus Evolution
-          </h1>
-          <p className="mt-1 text-sm text-brand-gold font-medium">
-            Eco-School &amp; Section Action Tracker
-          </p>
-        </div>
+    <div className="relative flex min-h-dvh flex-col justify-center bg-slate-50 px-4 py-8 sm:px-6 lg:px-8 overflow-hidden">
+      {/* Subtle 30% Top Brand Backdrop Curve for Mobile-First Game Feel */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-64 bg-linear-to-b from-brand-blue via-brand-blue-muted to-transparent opacity-95 sm:h-72"
+      />
 
-        <form
-          onSubmit={handleSubmit(onSubmit)}
-          className="space-y-5 p-6 sm:p-8"
-          noValidate
-        >
-          {isLockedOut && (
+      <div className="relative z-10 mx-auto w-full max-w-md">
+        {/* Main 60% Neutral Card with 30% Brand Header & 10% Gold Accents */}
+        <div className="overflow-hidden rounded-3xl bg-white shadow-xl ring-1 ring-slate-900/5">
+          {/* 30% Brand Blue Header */}
+          <div className="relative bg-linear-to-br from-brand-blue via-brand-blue to-brand-blue-muted px-6 pt-8 pb-7 text-center text-white overflow-hidden">
+            {/* Subtle decorative eco-ring */}
             <div
-              role="alert"
-              className="flex items-start gap-3 rounded-xl border-2 border-red-600 bg-red-50 p-4 text-red-900"
-            >
-              <ShieldAlert className="h-6 w-6 shrink-0 text-red-600 mt-0.5" />
-              <div className="text-xs leading-relaxed">
-                <p className="font-bold text-sm text-red-800">
-                  Account Temporarily Locked
-                </p>
-                <p className="mt-1">{authError}</p>
-              </div>
-            </div>
-          )}
-
-          {!isLockedOut && authError && (
-            <div
-              role="alert"
-              className="flex items-center gap-2.5 rounded-xl border border-amber-400 bg-amber-50 p-3.5 text-xs font-medium text-amber-950"
-            >
-              <AlertTriangle className="h-5 w-5 shrink-0 text-amber-600" />
-              <span>{authError}</span>
-            </div>
-          )}
-
-          <div>
-            <label
-              htmlFor="username"
-              className="block text-sm font-semibold text-slate-800"
-            >
-              Username
-            </label>
-            <input
-              id="username"
-              type="text"
-              autoComplete="username"
-              {...register("username")}
-              className="mt-1.5 block w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 shadow-xs focus:border-brand-blue focus:outline-none focus:ring-2 focus:ring-brand-blue"
-              placeholder="e.g. jdelacruz"
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-12 -right-12 h-36 w-36 rounded-full bg-white/5 blur-xl"
             />
-            {errors.username && (
-              <p className="mt-1 text-xs font-medium text-red-600">
-                {errors.username.message}
-              </p>
-            )}
+
+            {/* 10% Gold Floating Emblem */}
+            <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-brand-gold text-brand-blue shadow-lg ring-4 ring-white/15 animate-float-up">
+              <Leaf className="h-8 w-8 fill-garden-foliage text-garden-canopy animate-sway-slow" />
+            </div>
+
+            {/* 10% Gold Gamified Pill */}
+            <div className="mt-3.5 inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-[11px] font-extrabold tracking-wider text-brand-gold uppercase ring-1 ring-brand-gold/30">
+              <Sparkles className="h-3 w-3" />
+              Eco-Quest Portal
+            </div>
+
+            <h1 className="mt-2.5 text-2xl font-extrabold tracking-tight text-white">
+              Green Campus Evolution
+            </h1>
+            <p className="mt-1 text-xs sm:text-sm text-brand-blue-light/90 font-medium">
+              Log eco-actions, grow your section garden &amp; earn points
+            </p>
           </div>
 
-          <div>
-            <label
-              htmlFor="password"
-              className="block text-sm font-semibold text-slate-800"
-            >
-              Password
-            </label>
-            <input
-              id="password"
-              type="password"
-              autoComplete="current-password"
-              {...register("password")}
-              className="mt-1.5 block w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 shadow-xs focus:border-brand-blue focus:outline-none focus:ring-2 focus:ring-brand-blue"
-              placeholder="••••••••"
-            />
-            {errors.password && (
-              <p className="mt-1 text-xs font-medium text-red-600">
-                {errors.password.message}
-              </p>
-            )}
-          </div>
-
-          <button
-            type="submit"
-            disabled={isSubmitting}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-brand-blue px-4 py-3 text-sm font-bold text-white shadow-md transition hover:bg-brand-blue-hover focus:outline-none focus:ring-2 focus:ring-brand-gold focus:ring-offset-2 disabled:opacity-60"
+          {/* 60% Clean White Form Surface */}
+          <form
+            onSubmit={handleSubmit(onSubmit)}
+            className="space-y-5 p-6 sm:p-8"
+            noValidate
           >
-            {isSubmitting ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Signing in...
-              </>
-            ) : (
-              <>
-                <Lock className="h-4 w-4 text-brand-gold" />
-                Sign In to Green Campus
-              </>
+            {/* HTTP 429 Lockout Banner */}
+            {isLockedOut && (
+              <div
+                role="alert"
+                className="flex items-start gap-3 rounded-2xl border-2 border-ai-low bg-red-50 p-4 text-red-950 shadow-xs animate-in fade-in duration-200"
+              >
+                <ShieldAlert className="h-6 w-6 shrink-0 text-ai-low mt-0.5" />
+                <div className="text-xs leading-relaxed">
+                  <p className="font-extrabold text-sm text-red-900">
+                    Account Temporarily Locked
+                  </p>
+                  <p className="mt-1 text-red-800">{authError}</p>
+                </div>
+              </div>
             )}
-          </button>
-        </form>
+
+            {/* Standard Auth Error Banner */}
+            {!isLockedOut && authError && (
+              <div
+                role="alert"
+                className="flex items-center gap-3 rounded-2xl border border-amber-300 bg-brand-gold-light p-3.5 text-xs font-semibold text-amber-950 shadow-xs animate-in fade-in duration-200"
+              >
+                <AlertTriangle className="h-5 w-5 shrink-0 text-ai-medium" />
+                <span>{authError}</span>
+              </div>
+            )}
+
+            {/* Username Field */}
+            <div>
+              <label
+                htmlFor="username"
+                className="block text-xs font-extrabold uppercase tracking-wider text-slate-700"
+              >
+                Username
+              </label>
+              <div className="relative mt-1.5">
+                <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-slate-400">
+                  <User className="h-5 w-5" />
+                </div>
+                <input
+                  id="username"
+                  type="text"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  {...register("username")}
+                  aria-invalid={Boolean(errors.username)}
+                  className="block w-full rounded-xl border border-slate-200 bg-slate-50/60 py-3 pl-11 pr-4 text-base sm:text-sm font-medium text-slate-900 placeholder:text-slate-400 shadow-2xs transition-colors focus:border-brand-blue focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-blue/20"
+                  placeholder="Enter your username"
+                />
+              </div>
+              {errors.username && (
+                <p className="mt-1.5 text-xs font-semibold text-ai-low">
+                  {errors.username.message}
+                </p>
+              )}
+            </div>
+
+            {/* Password Field with Mobile Show/Hide Toggle */}
+            <div>
+              <label
+                htmlFor="password"
+                className="block text-xs font-extrabold uppercase tracking-wider text-slate-700"
+              >
+                Password
+              </label>
+              <div className="relative mt-1.5">
+                <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-slate-400">
+                  <KeyRound className="h-5 w-5" />
+                </div>
+                <input
+                  id="password"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete="current-password"
+                  {...register("password")}
+                  aria-invalid={Boolean(errors.password)}
+                  className="block w-full rounded-xl border border-slate-200 bg-slate-50/60 py-3 pl-11 pr-12 text-base sm:text-sm font-medium text-slate-900 placeholder:text-slate-400 shadow-2xs transition-colors focus:border-brand-blue focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-blue/20"
+                  placeholder="••••••••"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  className="absolute inset-y-0 right-0 flex w-11 items-center justify-center text-slate-400 hover:text-brand-blue focus:outline-none"
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                >
+                  {showPassword ? (
+                    <EyeOff className="h-5 w-5" />
+                  ) : (
+                    <Eye className="h-5 w-5" />
+                  )}
+                </button>
+              </div>
+              {errors.password && (
+                <p className="mt-1.5 text-xs font-semibold text-ai-low">
+                  {errors.password.message}
+                </p>
+              )}
+            </div>
+
+            {/* Primary 30% Brand Blue Action Button with 10% Gold Accent */}
+            <div className="pt-1">
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="flex w-full items-center justify-center gap-2.5 rounded-xl bg-brand-blue px-4 py-3.5 text-sm font-extrabold text-white shadow-md shadow-brand-blue/20 transition-all hover:bg-brand-blue-hover active:scale-[0.99] focus:outline-none focus:ring-2 focus:ring-brand-gold focus:ring-offset-2 disabled:opacity-60"
+              >
+                {isSubmitting ? (
+                  <>
+                    <Loader2 className="h-5 w-5 animate-spin text-brand-gold" />
+                    <span>Signing in...</span>
+                  </>
+                ) : (
+                  <>
+                    <Lock className="h-4 w-4 text-brand-gold" />
+                    <span>Sign In to Green Campus</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+
+          {/* Subtle Gamified Footer Strip */}
+          <div className="border-t border-slate-100 bg-slate-50/80 px-6 py-3.5 text-center">
+            <p className="text-[11px] font-semibold text-slate-500">
+              🌱 Every verified eco-action grows your section&apos;s Virtual Garden
+            </p>
+          </div>
+        </div>
       </div>
     </div>
   );

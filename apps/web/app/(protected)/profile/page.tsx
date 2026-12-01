@@ -207,7 +207,7 @@ export default function ProfilePage() {
   return (
     <div className="max-w-4xl mx-auto space-y-6 pb-8">
       {/* Top Identity Banner with Profile Picture */}
-      <div className="bg-gradient-to-r from-[#000098] via-[#00007a] to-blue-950 rounded-2xl p-6 text-white shadow-lg relative overflow-hidden">
+      <div className="bg-linear-to-r from-[#000098] via-brand-blue-hover to-blue-950 rounded-2xl p-6 text-white shadow-lg relative overflow-hidden">
         <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-4">
             {/* Profile Picture Avatar + Upload Button */}
@@ -384,7 +384,7 @@ export default function ProfilePage() {
               </div>
               <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-gradient-to-r from-[#000098] to-emerald-500 transition-all duration-500"
+                  className="h-full bg-linear-to-r from-[#000098] to-emerald-500 transition-all duration-500"
                   style={{ width: `${progressPct}%` }}
                 />
               </div>
@@ -561,7 +561,7 @@ export default function ProfilePage() {
               <button
                 type="submit"
                 disabled={isUpdatingPassword}
-                className="px-5 py-2.5 rounded-xl bg-[#000098] hover:bg-[#00007a] text-white text-xs sm:text-sm font-extrabold shadow-sm transition-colors disabled:opacity-50"
+                className="px-5 py-2.5 rounded-xl bg-[#000098] hover:bg-brand-blue-hover text-white text-xs sm:text-sm font-extrabold shadow-sm transition-colors disabled:opacity-50"
               >
                 {isUpdatingPassword ? "Updating..." : "Update Password"}
               </button>

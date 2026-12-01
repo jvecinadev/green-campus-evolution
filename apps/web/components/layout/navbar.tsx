@@ -61,7 +61,7 @@ export function Navbar({
               className="flex items-center gap-2 pl-2 border-l border-white/20 hover:opacity-90 transition-opacity"
             >
               <div className="hidden sm:flex flex-col items-end leading-tight">
-                <span className="text-xs font-bold text-white truncate max-w-[160px]">
+                <span className="text-xs font-bold text-white truncate max-w-40">
                   {user.full_name || user.username}
                 </span>
                 <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-[#FFD700] text-slate-950 uppercase tracking-wider mt-0.5">
