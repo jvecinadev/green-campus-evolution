@@ -2,74 +2,90 @@
 
 import React from "react";
 import Link from "next/link";
-import { Leaf, LogOut, Menu, User } from "lucide-react";
 import { useAuth } from "@/context/auth-context";
-import { NotificationsPopover } from "./notifications-popover";
+import { NotificationsPopover } from "@/components/layout/notifications-popover";
+import { Leaf, LogOut, Menu, User } from "lucide-react";
 
 interface NavbarProps {
-  onToggleMobileMenu: () => void;
+  onToggleMobileMenu?: () => void;
+  onOpenMobileMenu?: () => void;
 }
 
-export function Navbar({ onToggleMobileMenu }: NavbarProps) {
-  const { user, logout, getRoleHomePath } = useAuth();
+export function Navbar({
+  onToggleMobileMenu,
+  onOpenMobileMenu,
+}: NavbarProps) {
+  const { user, logout } = useAuth();
+  const handleMenuClick = onToggleMobileMenu || onOpenMobileMenu;
 
   return (
-    <header className="sticky top-0 z-30 flex h-16 w-full items-center justify-between bg-brand-blue px-4 text-white shadow-md sm:px-6">
-      <div className="flex items-center gap-3">
-        <button
-          type="button"
-          onClick={onToggleMobileMenu}
-          aria-label="Open navigation menu"
-          className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-white hover:bg-white/10 lg:hidden"
-        >
-          <Menu className="h-6 w-6" />
-        </button>
-
-        <Link
-          href={user ? getRoleHomePath(user.role) : "/"}
-          className="flex items-center gap-2.5 focus:outline-none focus:ring-2 focus:ring-brand-gold rounded-lg px-1"
-        >
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand-gold text-brand-blue shadow-sm">
-            <Leaf className="h-5 w-5 fill-current" />
-          </div>
-          <div>
-            <span className="block text-base font-bold tracking-tight leading-none">
-              Green Campus
-            </span>
-            <span className="block text-[11px] font-medium text-brand-gold">
-              Evolution Tracker
-            </span>
-          </div>
-        </Link>
-      </div>
-
-      {user && (
-        <div className="flex items-center gap-2 sm:gap-4">
-          <NotificationsPopover />
-
-          <div className="hidden sm:flex items-center gap-2.5 border-l border-white/20 pl-4">
-            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-white/15">
-              <User className="h-4 w-4 text-brand-gold" />
-            </div>
-            <div className="text-xs">
-              <p className="font-semibold leading-none">{user.full_name}</p>
-              <p className="mt-0.5 text-[11px] text-brand-gold font-medium">
-                {user.role} {user.section_name ? `• ${user.section_name}` : ""}
-              </p>
-            </div>
-          </div>
-
+    <header className="sticky top-0 z-30 h-16 w-full bg-[#000098] text-white shadow-md border-b border-white/15">
+      <div className="h-full max-w-[1600px] mx-auto px-3 sm:px-6 flex items-center justify-between gap-2">
+        {/* Left: Hamburger + Brand */}
+        <div className="flex items-center gap-2.5 sm:gap-3">
           <button
             type="button"
-            onClick={logout}
-            aria-label="Sign out"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/25 bg-white/10 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-white/20 focus:outline-none focus:ring-2 focus:ring-brand-gold"
+            onClick={handleMenuClick}
+            className="lg:hidden p-2 rounded-xl text-white hover:bg-white/15 active:scale-95 transition-all focus:outline-none focus:ring-2 focus:ring-[#FFD700]"
+            aria-label="Toggle navigation menu"
           >
-            <LogOut className="h-4 w-4" />
-            <span className="hidden md:inline">Sign Out</span>
+            <Menu className="w-6 h-6" />
           </button>
+
+          <Link
+            href="/"
+            className="flex items-center gap-2.5 group focus:outline-none"
+          >
+            <div className="w-9 h-9 rounded-xl bg-[#FFD700] text-slate-950 flex items-center justify-center shadow-sm font-black shrink-0">
+              <Leaf className="w-5 h-5 fill-emerald-700 text-emerald-950" />
+            </div>
+            <div className="leading-tight">
+              <span className="font-extrabold tracking-tight text-sm sm:text-base block text-white">
+                Green Campus
+              </span>
+              <span className="text-[10px] sm:text-xs text-[#FFD700] font-bold tracking-wider uppercase block">
+                Evolution
+              </span>
+            </div>
+          </Link>
         </div>
-      )}
+
+        {/* Right: Notifications, Clickable Profile Link & Logout */}
+        {user && (
+          <div className="flex items-center gap-2 sm:gap-3">
+            <NotificationsPopover />
+
+            <Link
+              href="/profile"
+              title="View My Profile & Security"
+              className="flex items-center gap-2 pl-2 border-l border-white/20 hover:opacity-90 transition-opacity"
+            >
+              <div className="hidden sm:flex flex-col items-end leading-tight">
+                <span className="text-xs font-bold text-white truncate max-w-[160px]">
+                  {user.full_name || user.username}
+                </span>
+                <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-[#FFD700] text-slate-950 uppercase tracking-wider mt-0.5">
+                  {user.role}
+                </span>
+              </div>
+
+              <div className="w-8 h-8 rounded-xl bg-white/15 hover:bg-[#FFD700] hover:text-slate-950 flex items-center justify-center text-white font-bold text-xs transition-colors">
+                <User className="w-4 h-4" />
+              </div>
+            </Link>
+
+            <button
+              type="button"
+              onClick={() => logout()}
+              title="Sign out"
+              className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-white/10 hover:bg-red-600 text-white text-xs font-bold transition-colors focus:outline-none focus:ring-2 focus:ring-[#FFD700]"
+            >
+              <LogOut className="w-4 h-4" />
+              <span className="hidden md:inline">Logout</span>
+            </button>
+          </div>
+        )}
+      </div>
     </header>
   );
 }
