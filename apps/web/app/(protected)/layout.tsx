@@ -45,7 +45,7 @@ export default function ProtectedLayout({
               isLearner ? "pb-24 lg:pb-8" : "pb-8"
             }`}
           >
-            <div className="max-w-5xl mx-auto px-6 py-8">{children}</div>
+            <div className="w-full px-4 sm:px-6 lg:px-8 py-6">{children}</div>
           </main>
         </div>
 

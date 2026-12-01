@@ -166,7 +166,7 @@ export default function LearnerDashboardPage() {
 
   if (isDashboardLoading) {
     return (
-      <div className="mx-auto max-w-4xl space-y-5 pb-6">
+      <div className="w-full space-y-5 pb-6">
         <div className="h-56 rounded-3xl bg-brand-blue/10 animate-pulse" />
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           {[1, 2, 3, 4].map((skeletonId) => (
@@ -182,7 +182,7 @@ export default function LearnerDashboardPage() {
   }
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6 pb-6">
+    <div className="w-full space-y-6 pb-6">
       {/* =====================================================================
           30% BRAND BLUE + 10% GOLD: GAMIFIED PLAYER HUD & LEVEL-UP CARD
       ===================================================================== */}
@@ -272,7 +272,7 @@ export default function LearnerDashboardPage() {
           </div>
         </div>
 
-        {/* Bottom Row: Compact 3-Column Mobile Stats HUD (Replaces 3 bulky stacked boxes) */}
+        {/* Bottom Row: Compact 3-Column Mobile Stats HUD */}
         <div className="relative z-10 mt-3.5 grid grid-cols-3 gap-2 sm:gap-3">
           <div className="rounded-xl bg-white/10 px-3 py-2.5 text-center backdrop-blur-xs ring-1 ring-white/10">
             <div className="flex items-center justify-center gap-1 text-[11px] font-bold text-brand-blue-light">
@@ -466,6 +466,19 @@ export default function LearnerDashboardPage() {
         ) : (
           <div className="space-y-2.5">
             {recentQuestLogs.map((questLog) => {
+              const rawLog = questLog as EcoLog & {
+                log_id?: number;
+                points_value?: number;
+                points_awarded?: number;
+              };
+              const logId = rawLog.log_id ?? questLog.id;
+              const pointsValue =
+                rawLog.points_value ??
+                rawLog.points_awarded ??
+                questLog.points ??
+                ACTIVITY_POINTS[questLog.activity_type] ??
+                0;
+
               const activityConfig =
                 QUEST_ACTIVITY_STYLE[questLog.activity_type] ??
                 QUEST_ACTIVITY_STYLE.Segregation;
@@ -500,7 +513,7 @@ export default function LearnerDashboardPage() {
 
               return (
                 <div
-                  key={questLog.id}
+                  key={logId}
                   className="flex items-center justify-between gap-3 rounded-2xl border border-slate-100 bg-slate-50/70 p-3.5 transition-colors hover:bg-slate-100/70"
                 >
                   <div className="flex items-center gap-3 min-w-0">
@@ -522,7 +535,7 @@ export default function LearnerDashboardPage() {
 
                   <div className="flex items-center gap-2 shrink-0">
                     <span className="rounded-lg bg-brand-gold px-2.5 py-1 text-xs font-black text-brand-gold-foreground shadow-2xs">
-                      +{questLog.points} XP
+                      +{pointsValue} XP
                     </span>
                     <span
                       className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-extrabold ${questStatusConfig.badgeClass}`}
