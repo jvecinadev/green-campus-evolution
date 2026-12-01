@@ -21,10 +21,10 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
-export function normalizeRole(rawRole: string): UserRole {
-  const upper = rawRole.toUpperCase();
-  if (upper === "ADMIN") return "ADMIN";
-  if (upper === "OFFICER") return "OFFICER";
+export function normalizeRole(rawRole: unknown): UserRole {
+  const str = String(rawRole || "").toUpperCase();
+  if (str.includes("ADMIN")) return "ADMIN";
+  if (str.includes("OFFICER")) return "OFFICER";
   return "LEARNER";
 }
 
@@ -47,11 +47,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshUser = useCallback(async (): Promise<UserMe | null> => {
     try {
-      const data = await apiFetch<UserMe>("/me");
+      const raw = await apiFetch<Record<string, unknown>>("/me");
+      const payload = (raw?.user as Record<string, unknown>) ?? raw;
+
       const normalizedUser: UserMe = {
-        ...data,
-        role: normalizeRole(data.role),
+        id: Number(payload.id ?? payload.user_id ?? 0),
+        username: String(payload.username ?? ""),
+        full_name: String(
+          payload.full_name ?? payload.username ?? "Green Campus User"
+        ),
+        role: normalizeRole(payload.role),
+        must_change_password: Boolean(payload.must_change_password),
+        section_id:
+          payload.section_id !== undefined && payload.section_id !== null
+            ? Number(payload.section_id)
+            : null,
+        section_name: payload.section_name
+          ? String(payload.section_name)
+          : null,
+        is_active: payload.is_active !== false,
       };
+
       setUser(normalizedUser);
       return normalizedUser;
     } catch {
@@ -70,7 +86,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       await apiFetch("/auth/logout", { method: "POST", skipAuthRefresh: true });
     } catch {
-      // Ignore network errors on logout and clear local state
+      // Clear client state even if request fails
     } finally {
       setUser(null);
       router.replace("/login");
@@ -79,13 +95,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{
-        user,
-        isLoading,
-        refreshUser,
-        logout,
-        getRoleHomePath,
-      }}
+      value={{ user, isLoading, refreshUser, logout, getRoleHomePath }}
     >
       {children}
     </AuthContext.Provider>
