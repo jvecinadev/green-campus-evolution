@@ -1,11 +1,9 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/context/auth-context";
 import { apiFetch, ApiError } from "@/lib/api";
 import {
-  LEARNER_RANK_META,
-  LEARNER_RANK_LABELS,
   ACTIVITY_POINTS,
   ACTIVITY_LABELS,
   LearnerRank,
@@ -25,11 +23,45 @@ import {
   EyeOff,
   LogOut,
   Building2,
+  Camera,
+  Sprout,
+  Trees,
 } from "lucide-react";
 import { toast } from "sonner";
 
+// You can drop your own rank images into public/images/ranks/
+const RANK_DISPLAY: Record<
+  LearnerRank,
+  {
+    label: string;
+    description: string;
+    badgeClass: string;
+    imageSrc: string;
+  }
+> = {
+  Eco_Seed: {
+    label: "Eco Seed",
+    description: "Starting your campus sustainability journey!",
+    badgeClass: "bg-amber-100 text-amber-900 border-amber-300",
+    imageSrc: "/images/ranks/eco-seed.png",
+  },
+  Sprout: {
+    label: "Green Sprout",
+    description: "Growing consistent everyday eco-habits!",
+    badgeClass: "bg-lime-100 text-lime-900 border-lime-400",
+    imageSrc: "/images/ranks/sprout.png",
+  },
+  Forest_Guardian: {
+    label: "Forest Guardian",
+    description: "Champion of campus ecological stewardship!",
+    badgeClass: "bg-emerald-100 text-emerald-950 border-emerald-500",
+    imageSrc: "/images/ranks/forest-guardian.png",
+  },
+};
+
 export default function ProfilePage() {
   const { user, refreshUser, logout } = useAuth();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [learnerProfile, setLearnerProfile] = useState<any | null>(null);
   const [allowance, setAllowance] = useState<{
@@ -37,6 +69,10 @@ export default function ProfilePage() {
     daily_limit: number;
   } | null>(null);
   const [isLoadingProfile, setIsLoadingProfile] = useState(false);
+
+  // Profile Picture & Rank Picture state
+  const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
+  const [rankImgError, setRankImgError] = useState(false);
 
   // Password Change State
   const [currentPassword, setCurrentPassword] = useState("");
@@ -76,6 +112,24 @@ export default function ProfilePage() {
 
     loadLearnerExtras();
   }, [isLearner]);
+
+  const handleAvatarFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      toast.error("Please select a JPG, PNG, or WebP image.");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error("Profile photo must be under 5 MB.");
+      return;
+    }
+
+    const objectUrl = URL.createObjectURL(file);
+    setAvatarPreview(objectUrl);
+    toast.success("Profile picture updated!");
+  };
 
   const handlePasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -118,7 +172,8 @@ export default function ProfilePage() {
     (learnerProfile?.rank as LearnerRank) ||
     (learnerProfile?.learner_rank as LearnerRank) ||
     "Eco_Seed";
-  const rankMeta = LEARNER_RANK_META[rank] || LEARNER_RANK_META.Eco_Seed;
+  const rankInfo = RANK_DISPLAY[rank] || RANK_DISPLAY.Eco_Seed;
+
   const totalPoints =
     learnerProfile?.total_points ??
     learnerProfile?.points ??
@@ -130,14 +185,20 @@ export default function ProfilePage() {
     learnerProfile?.total_verified_logs ??
     0;
 
-  // Next Rank Milestone helper
+  const profilePhotoSrc =
+    avatarPreview ||
+    (user as any)?.avatar_url ||
+    (user as any)?.profile_picture_url ||
+    learnerProfile?.avatar_url ||
+    null;
+
   const nextRankTarget =
     rank === "Eco_Seed" ? 100 : rank === "Sprout" ? 300 : null;
   const nextRankName =
     rank === "Eco_Seed"
-      ? "Green Sprout 🌿"
+      ? "Green Sprout"
       : rank === "Sprout"
-      ? "Forest Guardian 🌳"
+      ? "Forest Guardian"
       : "Max Rank Achieved!";
   const progressPct = nextRankTarget
     ? Math.min(100, Math.round((totalPoints / nextRankTarget) * 100))
@@ -145,15 +206,47 @@ export default function ProfilePage() {
 
   return (
     <div className="max-w-4xl mx-auto space-y-6 pb-8">
-      {/* Top Identity Banner */}
+      {/* Top Identity Banner with Profile Picture */}
       <div className="bg-gradient-to-r from-[#000098] via-[#00007a] to-blue-950 rounded-2xl p-6 text-white shadow-lg relative overflow-hidden">
         <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-4">
-            <div className="w-16 h-16 rounded-2xl bg-[#FFD700] text-slate-950 flex items-center justify-center font-black text-2xl shadow-md shrink-0">
-              {(user.full_name || user.username || "U")
-                .slice(0, 2)
-                .toUpperCase()}
+            {/* Profile Picture Avatar + Upload Button */}
+            <div className="relative group shrink-0">
+              <div className="w-20 h-20 rounded-2xl bg-[#FFD700] text-slate-950 flex items-center justify-center font-black text-2xl shadow-md overflow-hidden border-2 border-white/80">
+                {profilePhotoSrc ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={profilePhotoSrc}
+                    alt={user.full_name || user.username}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <span>
+                    {(user.full_name || user.username || "U")
+                      .slice(0, 2)
+                      .toUpperCase()}
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                title="Change profile picture"
+                className="absolute -bottom-1.5 -right-1.5 w-8 h-8 rounded-xl bg-[#FFD700] hover:bg-amber-400 text-slate-950 flex items-center justify-center shadow-md border-2 border-[#000098] transition-transform active:scale-95"
+              >
+                <Camera className="w-4 h-4" />
+              </button>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                onChange={handleAvatarFileChange}
+                className="hidden"
+              />
             </div>
+
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-xl sm:text-2xl font-extrabold">
@@ -186,7 +279,7 @@ export default function ProfilePage() {
         </div>
       </div>
 
-      {/* LEARNER ONLY: Eco-Passport & Rank Progression */}
+      {/* LEARNER ONLY: Eco-Passport & Rank Progression with Rank Picture */}
       {isLearner && (
         <div className="space-y-5">
           {/* Stats Trio */}
@@ -236,25 +329,47 @@ export default function ProfilePage() {
             </div>
           </div>
 
-          {/* Rank Progression Card */}
+          {/* Rank Progression Card with Picture Slot */}
           <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <Award className="w-5 h-5 text-[#000098]" />
-                <h2 className="text-base font-extrabold text-slate-900">
-                  Learner Rank Progression
-                </h2>
-              </div>
-              <span
-                className={`px-3 py-1 rounded-full text-xs font-extrabold border ${rankMeta.badgeClass}`}
-              >
-                {LEARNER_RANK_LABELS[rank] || rankMeta.label}
-              </span>
-            </div>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-4">
+                {/* Rank Badge Picture (loads /images/ranks/*.png or falls back to icon) */}
+                <div className="w-16 h-16 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-center overflow-hidden shrink-0 shadow-xs">
+                  {!rankImgError ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={rankInfo.imageSrc}
+                      alt={rankInfo.label}
+                      onError={() => setRankImgError(true)}
+                      className="w-full h-full object-contain p-1.5"
+                    />
+                  ) : rank === "Forest_Guardian" ? (
+                    <Trees className="w-8 h-8 text-emerald-700" />
+                  ) : rank === "Sprout" ? (
+                    <Sprout className="w-8 h-8 text-lime-600" />
+                  ) : (
+                    <Leaf className="w-8 h-8 text-amber-600" />
+                  )}
+                </div>
 
-            <p className="text-xs sm:text-sm text-slate-600">
-              {rankMeta.description}
-            </p>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Award className="w-4 h-4 text-[#000098]" />
+                    <h2 className="text-base font-extrabold text-slate-900">
+                      {rankInfo.label}
+                    </h2>
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-xs font-extrabold border ${rankInfo.badgeClass}`}
+                    >
+                      Current Rank
+                    </span>
+                  </div>
+                  <p className="text-xs sm:text-sm text-slate-600 mt-1">
+                    {rankInfo.description}
+                  </p>
+                </div>
+              </div>
+            </div>
 
             <div>
               <div className="flex items-center justify-between text-xs font-bold mb-1.5">
