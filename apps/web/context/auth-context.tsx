@@ -89,7 +89,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // Clear client state even if request fails
     } finally {
       setUser(null);
-      router.replace("/login");
+      router.replace("/auth/login");
     }
   }, [router]);
 
