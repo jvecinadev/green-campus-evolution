@@ -1,4 +1,4 @@
-import { ActivityType, AIBand, GardenStage, LearnerRank } from "@/lib/constant";
+import { ActivityType, AIBand, GardenStage, LearnerRank } from "@/lib/constants";
 
 export type UserRole = "LEARNER" | "OFFICER" | "ADMIN";
 export type LogStatus = "PENDING" | "VERIFIED" | "REJECTED";
