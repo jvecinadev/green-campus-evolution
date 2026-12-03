@@ -82,7 +82,7 @@ export default function LoginPage() {
 
 
       if (me.must_change_password) {
-        router.replace("/change-password");
+        router.replace("/auth/change-password");
         return;
       }
 
