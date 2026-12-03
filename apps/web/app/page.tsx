@@ -12,9 +12,9 @@ export default function HomePage() {
   useEffect(() => {
     if (isLoading) return;
     if (!user) {
-      router.replace("/login");
+      router.replace("/auth/login");
     } else if (user.must_change_password) {
-      router.replace("/change-password");
+      router.replace("/auth/change-password");
     } else {
       router.replace(getRoleHomePath(user.role));
     }
