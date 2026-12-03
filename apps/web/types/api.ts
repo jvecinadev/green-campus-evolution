@@ -197,3 +197,51 @@ export interface GeneratedCertificate {
   revision: number;
   created_at: string;
 }
+
+export interface VerificationQueueItem {
+  log_id?: number;
+  id?: number;
+  user_id?: string;
+  learner_id?: number | string;
+
+  submitter_name?: string | null;
+  submitter_username?: string | null;
+  learner_name?: string | null;
+  full_name?: string | null;
+
+  section_id?: number;
+  section_name?: string | null;
+  activity_type: ActivityType;
+
+  points_value?: number | null;
+  points_awarded?: number | null;
+  points?: number | null;
+
+  description?: string | null;
+  photo_url?: string | null;
+  activity_date?: string;
+  status?: LogStatus;
+
+  ai_status?: string | null;
+  ai_confidence?: number | null;
+  ai_confidence_score?: number | null;
+  ai_score?: number | null;
+  ai_band?: AIBand | null;
+
+  is_duplicate_photo?: boolean;
+  is_duplicate_flag?: boolean;
+  is_duplicate?: boolean;
+  duplicate_of_log_id?: number | null;
+  is_overdue?: boolean;
+
+  created_at?: string;
+  submitted_at?: string;
+  elapsed_hours?: number;
+}
+
+export interface VerificationQueueResponse {
+  items: VerificationQueueItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}

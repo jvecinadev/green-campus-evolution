@@ -21,29 +21,22 @@ import {
 import { apiFetch, ApiError } from "@/lib/api";
 import {
   BulkApproveResponse,
-  EcoLog,
-  PaginatedLogsResponse,
+  VerificationQueueItem,
+  VerificationQueueResponse,
 } from "@/types/api";
 import { toast } from "sonner";
 import { formatDistanceToNow } from "date-fns";
 
-type QueueLogItem = EcoLog & {
-  log_id?: number;
-  points_value?: number;
-  points_awarded?: number;
-  ai_score?: number | null;
-  ai_band?: string | null;
-  duplicate_of_log_id?: number | null;
-  submitted_at?: string;
-  full_name?: string;
-};
+type QueueLogItem = VerificationQueueItem;
 
-function resolveLogId(log: QueueLogItem): number {
-  return log.log_id ?? log.id;
+function resolveLogId(log: QueueLogItem): number | null {
+  const id = log.log_id ?? log.id;
+  return typeof id === "number" && Number.isFinite(id) ? id : null;
 }
 
 function resolvePoints(log: QueueLogItem): number {
   const activityKey = log.activity_type as ActivityType;
+
   return (
     log.points_value ??
     log.points_awarded ??
@@ -54,15 +47,30 @@ function resolvePoints(log: QueueLogItem): number {
 }
 
 function resolveAiScore(log: QueueLogItem): number | null {
-  const score = log.ai_score ?? log.ai_score;
-  return score !== undefined ? score : null;
+  const score =
+    log.ai_confidence ??
+    log.ai_confidence_score ??
+    log.ai_score;
+
+  return typeof score === "number" && Number.isFinite(score) ? score : null;
+}
+
+function hasDuplicateFlag(log: QueueLogItem): boolean {
+  return Boolean(
+    log.is_duplicate_photo ||
+      log.is_duplicate_flag ||
+      log.is_duplicate ||
+      log.duplicate_of_log_id != null
+  );
 }
 
 function formatElapsedTime(log: QueueLogItem): string {
   const rawDate = log.created_at || log.submitted_at || log.activity_date;
   if (!rawDate) return "Recently";
+
   const parsed = new Date(rawDate);
   if (Number.isNaN(parsed.getTime())) return String(rawDate);
+
   return formatDistanceToNow(parsed, { addSuffix: true });
 }
 
@@ -82,36 +90,36 @@ export default function OfficerVerificationQueuePage() {
   const isEligibleForBulkApprove = useCallback((log: QueueLogItem): boolean => {
     const score = resolveAiScore(log);
     const isLowAi =
-      log.ai_band === "LOW" ||
+      log.ai_band?.toUpperCase() === "LOW" ||
       (score !== null && score < 0.4);
-    const isDuplicate = Boolean(
-      log.is_duplicate_flag || log.duplicate_of_log_id
+
+    return (
+      resolveLogId(log) !== null &&
+      !isLowAi &&
+      !hasDuplicateFlag(log)
     );
-    return !isLowAi && !isDuplicate;
   }, []);
 
   const fetchQueue = useCallback(async () => {
     try {
       setIsLoading(true);
-      const data = await apiFetch<PaginatedLogsResponse | QueueLogItem[]>(
-        "/verification/queue",
-        {
-          params: {
-            section_id: sectionId || undefined,
-            activity_type: activityType || undefined,
-            ai_band: aiBand || undefined,
-            date_from: dateFrom || undefined,
-            status: "PENDING",
-            limit: 50,
-            offset: 0,
-          },
-        }
-      );
 
-      const items = Array.isArray(data)
-        ? data
-        : (data.items as QueueLogItem[]) ?? [];
-      setLogs(items);
+      const data = await apiFetch<
+        VerificationQueueResponse | VerificationQueueItem[]
+      >("/verification/queue", {
+        params: {
+          section_id: sectionId || undefined,
+          activity_type: activityType || undefined,
+          ai_band: aiBand || undefined,
+          date_from: dateFrom || undefined,
+          status: "PENDING",
+          limit: 50,
+          offset: 0,
+        },
+      });
+
+      const items = Array.isArray(data) ? data : data.items;
+      setLogs(Array.isArray(items) ? items : []);
       setSelectedIds([]);
     } catch (err) {
       if (err instanceof ApiError) {
@@ -133,8 +141,9 @@ export default function OfficerVerificationQueuePage() {
 
   const handleToggleRow = (log: QueueLogItem) => {
     if (!isEligibleForBulkApprove(log)) return;
+
     const logId = resolveLogId(log);
-    if (!logId) return;
+    if (logId === null) return;
 
     setSelectedIds((prev) =>
       prev.includes(logId)
@@ -144,19 +153,20 @@ export default function OfficerVerificationQueuePage() {
   };
 
   const handleToggleSelectAllEligible = () => {
-    if (selectedIds.length === eligibleLogs.length) {
-      setSelectedIds([]);
-    } else {
-      setSelectedIds(
-        eligibleLogs
-          .map((l) => resolveLogId(l))
-          .filter((id): id is number => Boolean(id))
-      );
-    }
+    const eligibleIds = eligibleLogs
+      .map(resolveLogId)
+      .filter((id): id is number => id !== null);
+
+    const allSelected =
+      eligibleIds.length > 0 &&
+      eligibleIds.every((id) => selectedIds.includes(id));
+
+    setSelectedIds(allSelected ? [] : eligibleIds);
   };
 
   const handleBulkApproveConfirm = async () => {
     if (selectedIds.length === 0) return;
+
     setIsBulkApproving(true);
 
     try {
@@ -176,7 +186,7 @@ export default function OfficerVerificationQueuePage() {
       } else if (approvedCount > 0 && failedCount > 0) {
         toast.warning(
           `Approved ${approvedCount} logs, but ${failedCount} could not be approved (${result.failed
-            .map((f) => `#${f.log_id}: ${f.reason}`)
+            .map((failure) => `#${failure.log_id}: ${failure.reason}`)
             .join(", ")}).`
         );
       } else if (failedCount > 0) {
@@ -302,7 +312,10 @@ export default function OfficerVerificationQueuePage() {
                     aria-label="Select all eligible logs for bulk approval"
                     checked={
                       eligibleLogs.length > 0 &&
-                      selectedIds.length === eligibleLogs.length
+                      eligibleLogs.every((log) => {
+                        const id = resolveLogId(log);
+                        return id !== null && selectedIds.includes(id);
+                      })
                     }
                     onChange={handleToggleSelectAllEligible}
                     className="h-4 w-4 rounded border-white/40 accent-[#FFD700]"
@@ -328,6 +341,7 @@ export default function OfficerVerificationQueuePage() {
                 </th>
               </tr>
             </thead>
+
             <tbody className="divide-y divide-slate-200 bg-white">
               {isLoading ? (
                 <tr>
@@ -348,23 +362,26 @@ export default function OfficerVerificationQueuePage() {
                   </td>
                 </tr>
               ) : (
-                logs.map((log) => {
+                logs.map((log, index) => {
                   const logId = resolveLogId(log);
                   const pointsValue = resolvePoints(log);
                   const aiScore = resolveAiScore(log);
                   const aiInfo = getAIConfidenceBand(aiScore);
                   const eligible = isEligibleForBulkApprove(log);
-                  const isDuplicate = Boolean(
-                    log.is_duplicate_flag || log.duplicate_of_log_id
-                  );
+                  const isDuplicate = hasDuplicateFlag(log);
+
                   const learnerName =
+                    log.submitter_name ||
                     log.learner_name ||
                     log.full_name ||
-                    `Learner #${log.learner_id}`;
+                    log.submitter_username ||
+                    (log.learner_id != null
+                      ? `Learner #${log.learner_id}`
+                      : "Unknown learner");
 
                   return (
                     <tr
-                      key={logId}
+                      key={logId ?? `missing-${log.user_id ?? index}`}
                       className={`transition ${
                         !eligible
                           ? "bg-red-50/40 hover:bg-red-50/70"
@@ -375,9 +392,11 @@ export default function OfficerVerificationQueuePage() {
                         <input
                           type="checkbox"
                           disabled={!eligible}
-                          checked={selectedIds.includes(logId)}
+                          checked={
+                            logId !== null && selectedIds.includes(logId)
+                          }
                           onChange={() => handleToggleRow(log)}
-                          aria-label={`Select log #${logId} by ${learnerName}`}
+                          aria-label={`Select log #${logId ?? "unknown"} by ${learnerName}`}
                           title={
                             !eligible
                               ? "Excluded from bulk approve due to LOW AI confidence or Duplicate flag"
@@ -386,19 +405,24 @@ export default function OfficerVerificationQueuePage() {
                           className="h-4 w-4 rounded border-slate-300 accent-[#000098] disabled:cursor-not-allowed disabled:opacity-35"
                         />
                       </td>
+
                       <td className="px-4 py-3.5">
                         <div className="flex items-center gap-2">
                           <p className="font-bold text-slate-900">
                             {learnerName}
                           </p>
                           <span className="text-[11px] font-semibold text-slate-400">
-                            #{logId}
+                            #{logId ?? "—"}
                           </span>
                         </div>
                         <p className="text-xs text-slate-500">
-                          {log.section_name || `Section #${log.section_id}`}
+                          {log.section_name ||
+                            (log.section_id != null
+                              ? `Section #${log.section_id}`
+                              : "Section unavailable")}
                         </p>
                       </td>
+
                       <td className="px-4 py-3.5">
                         <span className="font-semibold text-slate-800">
                           {ACTIVITY_LABELS[log.activity_type as ActivityType] ??
@@ -408,9 +432,11 @@ export default function OfficerVerificationQueuePage() {
                           +{pointsValue} pts
                         </span>
                       </td>
+
                       <td className="px-4 py-3.5 text-xs text-slate-600">
                         {formatElapsedTime(log)}
                       </td>
+
                       <td className="px-4 py-3.5">
                         <span
                           className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-bold ${aiInfo.badgeClass}`}
@@ -423,6 +449,7 @@ export default function OfficerVerificationQueuePage() {
                             : aiInfo.label}
                         </span>
                       </td>
+
                       <td className="px-4 py-3.5">
                         {isDuplicate ? (
                           <span className="inline-flex items-center gap-1 rounded-full border border-red-500 bg-red-100 px-2.5 py-0.5 text-xs font-extrabold text-red-900">
@@ -433,14 +460,21 @@ export default function OfficerVerificationQueuePage() {
                           <span className="text-xs text-slate-400">—</span>
                         )}
                       </td>
+
                       <td className="px-4 py-3.5 text-right">
-                        <Link
-                          href={`/officer/review/${logId}`}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#000098] px-3.5 py-2 text-xs font-bold text-white shadow-2xs transition hover:bg-blue-900"
-                        >
-                          <Eye className="h-3.5 w-3.5 text-[#FFD700]" />
-                          Inspect
-                        </Link>
+                        {logId !== null ? (
+                          <Link
+                            href={`/officer/review/${logId}`}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#000098] px-3.5 py-2 text-xs font-bold text-white shadow-2xs transition hover:bg-blue-900"
+                          >
+                            <Eye className="h-3.5 w-3.5 text-[#FFD700]" />
+                            Inspect
+                          </Link>
+                        ) : (
+                          <span className="text-xs text-slate-400">
+                            ID unavailable
+                          </span>
+                        )}
                       </td>
                     </tr>
                   );
@@ -473,7 +507,7 @@ export default function OfficerVerificationQueuePage() {
               </span>{" "}
               and award Eco-Points to their respective learners and sections.
             </p>
-            <p className="mt-2 rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-900">
+            <p className="mt-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
               All selected logs passed MEDIUM/HIGH AI confidence checks and have
               zero duplicate photo flags.
             </p>
