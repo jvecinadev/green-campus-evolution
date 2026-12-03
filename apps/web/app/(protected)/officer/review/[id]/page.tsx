@@ -1,23 +1,27 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
+import Link from "next/link";
+import { toast } from "sonner";
 import {
   AlertTriangle,
   ArrowLeft,
-  Bot,
   Calendar,
   CheckCircle2,
   Clock,
   Copy,
+  Expand,
   FileText,
+  Flower2,
+  ImageOff,
   Loader2,
-  Maximize2,
+  Recycle,
   RotateCw,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Trash2,
   User,
   Users,
   X,
@@ -25,172 +29,189 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { apiFetch, ApiError } from "@/lib/api";
 import {
   ACTIVITY_LABELS,
   ACTIVITY_POINTS,
   ActivityType,
-  getAIConfidenceBand,
   REJECTION_REASONS,
+  getAIConfidenceBand,
 } from "@/lib/constants";
-import { apiFetch, ApiError } from "@/lib/api";
-import { EcoLog } from "@/types/api";
-import { toast } from "sonner";
+import { EcoLog, SignedPhotoResponse } from "@/types/api";
 
-type DetailedEcoLog = EcoLog & {
-  log_id?: number;
-  points_value?: number;
-  points_awarded?: number;
-  full_name?: string;
-  duplicate_of_log_id?: number | null;
-  ai_label?: string | null;
-  reviewed_by_name?: string | null;
+const ACTIVITY_META: Record<
+  ActivityType,
+  {
+    icon: React.ElementType;
+    badgeBg: string;
+    badgeText: string;
+    badgeBorder: string;
+  }
+> = {
+  Segregation: {
+    icon: Trash2,
+    badgeBg: "bg-sky-50",
+    badgeText: "text-sky-700",
+    badgeBorder: "border-sky-200",
+  },
+  Recycling: {
+    icon: Recycle,
+    badgeBg: "bg-teal-50",
+    badgeText: "text-teal-700",
+    badgeBorder: "border-teal-200",
+  },
+  Gardening: {
+    icon: Flower2,
+    badgeBg: "bg-emerald-50",
+    badgeText: "text-emerald-700",
+    badgeBorder: "border-emerald-200",
+  },
+  Clean_Up: {
+    icon: Sparkles,
+    badgeBg: "bg-indigo-50",
+    badgeText: "text-indigo-700",
+    badgeBorder: "border-indigo-200",
+  },
 };
 
-export default function OfficerSingleLogReviewPage() {
-  const params = useParams();
+function resolveLogId(log: EcoLog): number {
+  return log.log_id ?? log.id;
+}
+
+function resolvePoints(log: EcoLog): number {
+  const activityKey = (log.activity_type as ActivityType) || "Segregation";
+  return (
+    log.points_value ??
+    log.points_awarded ??
+    log.points ??
+    ACTIVITY_POINTS[activityKey] ??
+    5
+  );
+}
+
+function resolveAiScore(log: EcoLog): number | null {
+  if (typeof log.ai_confidence_score === "number") {
+    return log.ai_confidence_score;
+  }
+  if (typeof log.ai_score === "number") {
+    return log.ai_score;
+  }
+  return null;
+}
+
+function formatManilaDateTime(isoString?: string | null): string {
+  if (!isoString) return "—";
+  try {
+    const date = new Date(isoString);
+    return new Intl.DateTimeFormat("en-PH", {
+      timeZone: "Asia/Manila",
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(date);
+  } catch {
+    return isoString;
+  }
+}
+
+export default function OfficerReviewDetailPage() {
+  const params = useParams<{ id: string }>();
   const router = useRouter();
-  const rawId = Array.isArray(params?.id) ? params.id[0] : params?.id;
+  const logIdParam = params?.id;
 
-  const [log, setLog] = useState<DetailedEcoLog | null>(null);
+  const [log, setLog] = useState<EcoLog | null>(null);
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [isPhotoLoading, setIsPhotoLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [photoLoading, setPhotoLoading] = useState<boolean>(true);
 
-  // Photo inspector controls
+  // Image Inspector Controls
   const [zoom, setZoom] = useState<number>(1);
   const [rotation, setRotation] = useState<number>(0);
-  const [isLightboxOpen, setIsLightboxOpen] = useState<boolean>(false);
+  const [lightboxOpen, setLightboxOpen] = useState<boolean>(false);
 
-  // Decision states
+  // Action & Modal States
   const [isApproving, setIsApproving] = useState<boolean>(false);
-  const [isRejectModalOpen, setIsRejectModalOpen] = useState<boolean>(false);
+  const [rejectModalOpen, setRejectModalOpen] = useState<boolean>(false);
   const [selectedReason, setSelectedReason] = useState<string>(
     REJECTION_REASONS[0]
   );
   const [rejectionNote, setRejectionNote] = useState<string>("");
   const [isRejecting, setIsRejecting] = useState<boolean>(false);
-  const [conflictBanner, setConflictBanner] = useState<string | null>(null);
 
   const loadLogAndPhoto = useCallback(async () => {
-    if (!rawId) return;
-    setIsLoading(true);
-    setIsPhotoLoading(true);
+    if (!logIdParam || logIdParam === "undefined") {
+      toast.error("Invalid submission ID.");
+      router.replace("/officer/queue");
+      return;
+    }
+
+    setLoading(true);
+    setPhotoLoading(true);
 
     try {
-      const logData = await apiFetch<DetailedEcoLog>(`/logs/${rawId}`);
+      const logData = await apiFetch<EcoLog>(`/logs/${logIdParam}`);
       setLog(logData);
 
       try {
-        const photoRes = await apiFetch<Record<string, string>>(
-          `/logs/${rawId}/photo`
+        const photoRes = await apiFetch<SignedPhotoResponse>(
+          `/logs/${logIdParam}/photo`
         );
-        const signedUrl =
-          photoRes.url ||
-          photoRes.signed_url ||
-          photoRes.photo_url ||
+        const resolvedUrl =
+          photoRes?.url ||
+          photoRes?.signed_url ||
+          photoRes?.photo_url ||
+          logData?.photo_url ||
+          logData?.thumbnail_url ||
           null;
-        setPhotoUrl(signedUrl);
+        setPhotoUrl(resolvedUrl);
       } catch {
+        setPhotoUrl(logData?.photo_url || logData?.thumbnail_url || null);
       } finally {
-        setIsPhotoLoading(false);
+        setPhotoLoading(false);
       }
     } catch (err) {
-      if (err instanceof ApiError) {
-        toast.error(err.detail);
-      } else {
-        toast.error("Could not load eco-log details.");
-      }
-      setIsPhotoLoading(false);
+      const message =
+        err instanceof ApiError
+          ? err.detail
+          : "Unable to load eco-log submission.";
+      toast.error(message);
     } finally {
-      setIsLoading(false);
+      setLoading(false);
     }
-  }, [rawId]);
+  }, [logIdParam, router]);
 
   useEffect(() => {
     loadLogAndPhoto();
   }, [loadLogAndPhoto]);
 
-  if (isLoading) {
-    return (
-      <div className="w-full space-y-5 pb-8">
-        <div className="h-12 w-48 rounded-xl bg-slate-200 animate-pulse" />
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-7 h-120 rounded-2xl bg-slate-200 animate-pulse" />
-          <div className="lg:col-span-5 h-120 rounded-2xl bg-slate-200 animate-pulse" />
-        </div>
-      </div>
-    );
-  }
-
-  if (!log) {
-    return (
-      <div className="w-full rounded-2xl border border-slate-200 bg-white p-12 text-center shadow-xs">
-        <ShieldAlert className="mx-auto h-10 w-10 text-red-600" />
-        <h1 className="mt-3 text-lg font-bold text-slate-900">
-          Submission Not Found
-        </h1>
-        <p className="mt-1 text-xs text-slate-500">
-          This eco-log may have been removed or is outside your assigned
-          section.
-        </p>
-        <Link
-          href="/officer/queue"
-          className="mt-4 inline-flex items-center gap-2 rounded-xl bg-[#000098] px-4 py-2.5 text-xs font-bold text-white hover:bg-blue-900"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          Back to Verification Queue
-        </Link>
-      </div>
-    );
-  }
-
-  const resolvedLogId = log.log_id ?? log.id;
-  const activityKey = (log.activity_type as ActivityType) || "Segregation";
-  const resolvedPoints =
-    log.points_value ??
-    log.points_awarded ??
-    log.points ??
-    ACTIVITY_POINTS[activityKey] ??
-    0;
-  const learnerDisplay =
-    log.learner_name || log.full_name || `Learner #${log.learner_id}`;
-  const sectionDisplay = log.section_name || `Section #${log.section_id}`;
-
-  const normalizedStatus = String(log.status || "PENDING").toUpperCase();
-  const isPending = normalizedStatus === "PENDING";
-  const isVerified =
-    normalizedStatus === "VERIFIED" || normalizedStatus === "APPROVED";
-  const isRejected = normalizedStatus === "REJECTED";
-
-  const aiBandInfo = getAIConfidenceBand(log.ai_score);
-  const isLowConfidence = aiBandInfo.band === "LOW";
-  const isDuplicateFlagged = Boolean(
-    log.is_duplicate_flag || log.duplicate_of_log_id
-  );
-
   const handleApprove = async () => {
+    if (!log || isApproving || isRejecting) return;
+    const targetId = resolveLogId(log);
     setIsApproving(true);
-    setConflictBanner(null);
+
     try {
-      await apiFetch(`/verification/logs/${resolvedLogId}/approve`, {
+      await apiFetch(`/verification/logs/${targetId}/approve`, {
         method: "POST",
       });
       toast.success(
-        `Log #${resolvedLogId} approved! +${resolvedPoints} Eco-Points awarded.`
+        `Log #${targetId} approved! +${resolvePoints(log)} Eco-Points awarded.`
       );
       router.push("/officer/queue");
     } catch (err) {
-      if (err instanceof ApiError) {
-        if (err.status === 409) {
-          setConflictBanner(
-            err.detail ||
-              "Another Eco-Officer has already reviewed this submission."
-          );
-          toast.error("Conflict: Submission was already reviewed.");
-          loadLogAndPhoto();
-        } else {
-          toast.error(err.detail);
-        }
+      if (err instanceof ApiError && err.status === 409) {
+        toast.warning(
+          err.detail ||
+            "This submission was already reviewed by another officer."
+        );
+        await loadLogAndPhoto();
+      } else {
+        const message =
+          err instanceof ApiError
+            ? err.detail
+            : "Failed to approve submission.";
+        toast.error(message);
       }
     } finally {
       setIsApproving(false);
@@ -199,566 +220,603 @@ export default function OfficerSingleLogReviewPage() {
 
   const handleConfirmReject = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedReason) {
-      toast.error("Please select a preset rejection reason.");
-      return;
-    }
-    if (rejectionNote.length > 255) {
-      toast.error("Optional note must be 255 characters or fewer.");
-      return;
-    }
+    if (!log || isRejecting || isApproving) return;
 
+    const trimmedNote = rejectionNote.trim();
+    const combinedReason = trimmedNote
+      ? `${selectedReason} — ${trimmedNote}`
+      : selectedReason;
+
+    const targetId = resolveLogId(log);
     setIsRejecting(true);
-    setConflictBanner(null);
-    try {
-      const trimmedNote = rejectionNote.trim();
-      const combinedReason = trimmedNote
-        ? `${selectedReason} — ${trimmedNote}`
-        : selectedReason;
 
-      await apiFetch(`/verification/logs/${resolvedLogId}/reject`, {
+    try {
+      await apiFetch(`/verification/logs/${targetId}/reject`, {
         method: "POST",
         body: JSON.stringify({
           reason: selectedReason,
-          note: trimmedNote || undefined,
-          rejection_reason: combinedReason,
+          rejection_reason: combinedReason.slice(0, 255),
+          note: trimmedNote ? trimmedNote.slice(0, 255) : undefined,
         }),
       });
-
-      toast.success(`Log #${resolvedLogId} rejected.`);
-      setIsRejectModalOpen(false);
+      toast.success(`Log #${targetId} has been rejected.`);
+      setRejectModalOpen(false);
       router.push("/officer/queue");
     } catch (err) {
-      if (err instanceof ApiError) {
-        if (err.status === 409) {
-          setIsRejectModalOpen(false);
-          setConflictBanner(
-            err.detail ||
-              "Another Eco-Officer has already reviewed this submission."
-          );
-          toast.error("Conflict: Submission was already reviewed.");
-          loadLogAndPhoto();
-        } else {
-          toast.error(err.detail);
-        }
+      if (err instanceof ApiError && err.status === 409) {
+        toast.warning(
+          err.detail ||
+            "This submission was already reviewed by another officer."
+        );
+        setRejectModalOpen(false);
+        await loadLogAndPhoto();
+      } else {
+        const message =
+          err instanceof ApiError
+            ? err.detail
+            : "Failed to reject submission.";
+        toast.error(message);
       }
     } finally {
       setIsRejecting(false);
     }
   };
 
+  if (loading) {
+    return (
+      <div className="w-full space-y-6">
+        <div className="h-10 w-48 animate-pulse rounded-xl bg-slate-200" />
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <div className="h-115 animate-pulse rounded-xl border border-slate-200 bg-white lg:col-span-7" />
+          <div className="h-115 animate-pulse rounded-xl border border-slate-200 bg-white lg:col-span-5" />
+        </div>
+      </div>
+    );
+  }
+
+  if (!log) {
+    return (
+      <div className="w-full rounded-xl border border-slate-200 bg-white p-10 text-center shadow-sm">
+        <ShieldAlert className="mx-auto h-12 w-12 text-rose-500" />
+        <h1 className="mt-3 text-xl font-bold text-[#000098]">
+          Submission Not Found
+        </h1>
+        <p className="mt-1 text-sm text-slate-600">
+          This eco-action log may have been removed or you do not have access to
+          review it.
+        </p>
+        <Link
+          href="/officer/queue"
+          className="mt-5 inline-flex items-center gap-2 rounded-xl bg-[#000098] px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-blue-900"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Return to Verification Queue
+        </Link>
+      </div>
+    );
+  }
+
+  const resolvedId = resolveLogId(log);
+  const activityKey = (log.activity_type as ActivityType) || "Segregation";
+  const activityMeta = ACTIVITY_META[activityKey] || ACTIVITY_META.Segregation;
+  const ActivityIcon = activityMeta.icon;
+  const pointsValue = resolvePoints(log);
+  const aiScore = resolveAiScore(log);
+  const aiBandInfo = getAIConfidenceBand(aiScore);
+  const isDuplicate = Boolean(log.is_duplicate_flag || log.is_duplicate);
+  const isPending = log.status === "PENDING";
+
+  const learnerDisplay =
+    log.learner_name ||
+    log.learner_full_name ||
+    log.learner_username ||
+    `Learner #${log.learner_id}`;
+
   return (
-    <div className="w-full space-y-5 pb-8">
-      {/* =====================================================================
-          TOP NAVIGATION BAR & STATUS PILL
-      ===================================================================== */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+    <div className="w-full space-y-6 pb-8">
+      {/* Top Bar */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
           <Link
             href="/officer/queue"
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 shadow-2xs hover:bg-slate-50 transition-colors"
+            className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500 transition hover:text-[#000098]"
           >
-            <ArrowLeft className="h-4 w-4 text-[#000098]" />
-            <span>Back to Queue</span>
+            <ArrowLeft className="h-4 w-4" />
+            Back to Verification Queue
           </Link>
-
-          <div>
-            <h1 className="text-lg sm:text-xl font-bold text-[#000098] tracking-tight">
-              Review Eco-Log #{resolvedLogId}
+          <div className="mt-1 flex flex-wrap items-center gap-3">
+            <h1 className="text-2xl font-bold text-[#000098]">
+              Review Submission #{resolvedId}
             </h1>
-            <p className="text-xs text-slate-500">
-              Inspect photo evidence and AI screening before verifying
-            </p>
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold tracking-wider uppercase ${
+                log.status === "VERIFIED"
+                  ? " border border-emerald-200 bg-emerald-50 text-emerald-700"
+                  : log.status === "REJECTED"
+                  ? "border border-rose-200 bg-rose-50 text-rose-700"
+                  : "border border-amber-200 bg-amber-50 text-amber-800"
+              }`}
+            >
+              {log.status === "VERIFIED" && (
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+              )}
+              {log.status === "REJECTED" && (
+                <XCircle className="h-3.5 w-3.5 text-rose-600" />
+              )}
+              {log.status === "PENDING" && (
+                <Clock className="h-3.5 w-3.5 text-amber-600" />
+              )}
+              {log.status}
+            </span>
           </div>
         </div>
 
-        {/* Status Badge */}
-        <div>
-          {isVerified ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-100 px-3.5 py-1.5 text-xs font-extrabold text-emerald-900">
-              <CheckCircle2 className="h-4 w-4 text-emerald-700" />
-              Verified
-            </span>
-          ) : isRejected ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-red-300 bg-red-100 px-3.5 py-1.5 text-xs font-extrabold text-red-900">
-              <XCircle className="h-4 w-4 text-red-700" />
-              Rejected
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400 bg-[#FFD700]/30 px-3.5 py-1.5 text-xs font-extrabold text-amber-950">
-              <Clock className="h-4 w-4 text-amber-800" />
-              Pending Officer Review
-            </span>
-          )}
+        {/* Points Pill */}
+        <div className="inline-flex items-center gap-2 self-start rounded-xl border border-amber-300 bg-[#FFD700] px-4 py-2 text-slate-900 shadow-xs sm:self-auto">
+          <Sparkles className="h-4 w-4 text-[#000098]" />
+          <span className="text-xs font-bold uppercase tracking-wider text-slate-800">
+            Reward Value:
+          </span>
+          <span className="text-base font-extrabold text-[#000098]">
+            +{pointsValue} pts
+          </span>
         </div>
       </div>
 
-      {/* HTTP 409 Conflict Banner */}
-      {conflictBanner && (
-        <div
-          role="alert"
-          className="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-amber-950 shadow-xs"
-        >
-          <AlertTriangle className="h-5 w-5 shrink-0 text-amber-600 mt-0.5" />
-          <div className="text-xs sm:text-sm">
-            <p className="font-extrabold">Already Reviewed (HTTP 409)</p>
-            <p className="mt-0.5 text-amber-800">{conflictBanner}</p>
-          </div>
+      {/* Prominent Alert Banners for Duplicate or Low AI Confidence */}
+      {(isDuplicate || aiBandInfo.band === "LOW") && (
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          {isDuplicate && (
+            <div className="flex items-start gap-3 rounded-xl border border-rose-300 bg-rose-50 p-4 text-rose-900 shadow-xs">
+              <Copy className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
+              <div className="text-xs sm:text-sm">
+                <p className="font-bold text-rose-800">
+                  Duplicate Photograph Flagged
+                </p>
+                <p className="mt-0.5 text-rose-700">
+                  Perceptual hash screening detected a potential match
+                  {log.duplicate_of_log_id
+                    ? ` with Log #${log.duplicate_of_log_id}`
+                    : " with an earlier submission"}
+                  . Verify carefully before approving.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {aiBandInfo.band === "LOW" && (
+            <div className="flex items-start gap-3 rounded-xl border border-rose-300 bg-rose-50 p-4 text-rose-900 shadow-xs">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
+              <div className="text-xs sm:text-sm">
+                <p className="font-bold text-rose-800">
+                  Low AI Confidence Score ({aiBandInfo.percentage})
+                </p>
+                <p className="mt-0.5 text-rose-700">
+                  Automated screening scored below 40%. Inspect the photograph
+                  closely to confirm it matches{" "}
+                  <strong>{ACTIVITY_LABELS[activityKey]}</strong>.
+                </p>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
-      {/* =====================================================================
-          SIDE-BY-SIDE WORKSPACE (Stacked on Mobile • 12-Col Grid on Desktop)
-      ===================================================================== */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* LEFT COLUMN (7 Cols): FULL-SIZE PHOTO EVIDENCE INSPECTOR */}
-        <section
-          aria-label="Submitted Photo Evidence"
-          className="lg:col-span-7 overflow-hidden rounded-2xl border border-slate-200 bg-slate-900 shadow-sm"
-        >
-          {/* Inspector Toolbar */}
-          <div className="flex items-center justify-between border-b border-white/10 bg-[#000098] px-4 py-3 text-white">
+      {/* Side-by-Side 12-Column Workspace */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        {/* LEFT COLUMN (7 cols): Photo Evidence Inspector */}
+        <div className="flex flex-col rounded-xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-7">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
             <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-[#FFD700]" />
-              <span className="text-xs font-extrabold uppercase tracking-wider">
-                Submitted Photo Evidence
+              <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#000098]/10 text-[#000098]">
+                <Sparkles className="h-4 w-4" />
               </span>
+              <div>
+                <h2 className="text-sm font-bold text-[#000098]">
+                  Photograph Evidence
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Inspect clarity, authenticity, and activity alignment
+                </p>
+              </div>
             </div>
 
+            {/* Image Controls */}
             {photoUrl && (
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setZoom((z) => Math.max(1, +(z - 0.25).toFixed(2)))}
+                  onClick={() =>
+                    setZoom((z) => Math.max(1, Number((z - 0.25).toFixed(2))))
+                  }
                   disabled={zoom <= 1}
-                  className="rounded-lg bg-white/10 p-1.5 text-white hover:bg-white/20 disabled:opacity-40"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 transition hover:bg-slate-100 disabled:opacity-40"
                   title="Zoom Out"
-                  aria-label="Zoom Out"
                 >
                   <ZoomOut className="h-4 w-4" />
                 </button>
-                <span className="px-1.5 text-[11px] font-bold text-[#FFD700]">
+                <span className="min-w-12 text-center text-xs font-bold text-slate-700">
                   {Math.round(zoom * 100)}%
                 </span>
                 <button
                   type="button"
-                  onClick={() => setZoom((z) => Math.min(2.5, +(z + 0.25).toFixed(2)))}
+                  onClick={() =>
+                    setZoom((z) => Math.min(2.5, Number((z + 0.25).toFixed(2))))
+                  }
                   disabled={zoom >= 2.5}
-                  className="rounded-lg bg-white/10 p-1.5 text-white hover:bg-white/20 disabled:opacity-40"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 transition hover:bg-slate-100 disabled:opacity-40"
                   title="Zoom In"
-                  aria-label="Zoom In"
                 >
                   <ZoomIn className="h-4 w-4" />
                 </button>
                 <button
                   type="button"
                   onClick={() => setRotation((r) => (r + 90) % 360)}
-                  className="ml-1 rounded-lg bg-white/10 p-1.5 text-white hover:bg-white/20"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 transition hover:bg-slate-100"
                   title="Rotate 90°"
-                  aria-label="Rotate Photo"
                 >
                   <RotateCw className="h-4 w-4" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => setIsLightboxOpen(true)}
-                  className="ml-1 rounded-lg bg-[#FFD700] p-1.5 text-[#000098] hover:bg-brand-gold-hover"
+                  onClick={() => setLightboxOpen(true)}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#000098] px-2.5 text-xs font-bold text-white transition hover:bg-blue-900"
                   title="Full Screen"
-                  aria-label="Open Full Screen"
                 >
-                  <Maximize2 className="h-4 w-4" />
+                  <Expand className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Expand</span>
                 </button>
               </div>
             )}
           </div>
 
           {/* Photo Viewport */}
-          <div className="relative flex min-h-85 sm:min-h-120 items-center justify-center overflow-hidden bg-slate-950 p-3">
-            {isPhotoLoading ? (
-              <div className="flex flex-col items-center gap-2 text-white/70">
+          <div className="relative flex min-h-85 flex-1 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-900 sm:min-h-110">
+            {photoLoading ? (
+              <div className="flex flex-col items-center gap-2 text-slate-300">
                 <Loader2 className="h-8 w-8 animate-spin text-[#FFD700]" />
-                <span className="text-xs font-semibold">
-                  Fetching signed photo URL...
+                <span className="text-xs font-medium">
+                  Fetching signed evidence photo...
                 </span>
               </div>
             ) : photoUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={photoUrl}
-                alt={`Eco-action submission #${resolvedLogId}`}
+                alt={`Evidence for Log #${resolvedId}`}
                 style={{
                   transform: `scale(${zoom}) rotate(${rotation}deg)`,
                 }}
-                className="max-h-125 w-auto rounded-lg object-contain transition-transform duration-200"
+                className="max-h-120 w-auto max-w-full object-contain transition-transform duration-200"
               />
             ) : (
-              <div className="text-center text-slate-400 p-6">
-                <AlertTriangle className="mx-auto h-8 w-8 text-amber-400 mb-2" />
-                <p className="text-sm font-bold text-white">
-                  Photo Unavailable
+              <div className="flex flex-col items-center gap-2 p-6 text-center text-slate-400">
+                <ImageOff className="h-10 w-10 text-slate-500" />
+                <p className="text-sm font-semibold text-slate-300">
+                  Photograph Unavailable
                 </p>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Signed photo URL could not be retrieved for this log.
+                <p className="max-w-xs text-xs text-slate-400">
+                  The signed photo URL could not be retrieved for this log.
                 </p>
               </div>
             )}
           </div>
-        </section>
+        </div>
 
-        {/* RIGHT COLUMN (5 Cols): DETAILS, AI CONFIDENCE & ACTIONS */}
-        <div className="lg:col-span-5 space-y-4">
-          {/* 1. Prominent Warning Banners for Low AI Confidence or Duplicate Flag */}
-          {isDuplicateFlagged && (
-            <div
-              role="alert"
-              className="flex items-start gap-3 rounded-2xl border-2 border-red-500 bg-red-50 p-4 text-red-950 shadow-xs"
-            >
-              <Copy className="h-5 w-5 shrink-0 text-red-600 mt-0.5" />
-              <div>
-                <p className="text-xs sm:text-sm font-black uppercase tracking-wide text-red-800">
-                  Duplicate Photo Flagged
-                </p>
-                <p className="mt-0.5 text-xs text-red-700 leading-relaxed">
-                  Perceptual hash screening detected this image matches a
-                  previously submitted photo
-                  {log.duplicate_of_log_id
-                    ? ` (Log #${log.duplicate_of_log_id})`
-                    : ""}
-                  . Inspect carefully before approving.
-                </p>
-              </div>
-            </div>
-          )}
-
-          {isLowConfidence && (
-            <div
-              role="alert"
-              className="flex items-start gap-3 rounded-2xl border-2 border-red-400 bg-red-50/90 p-4 text-red-950 shadow-xs"
-            >
-              <ShieldAlert className="h-5 w-5 shrink-0 text-red-600 mt-0.5" />
-              <div>
-                <p className="text-xs sm:text-sm font-black uppercase tracking-wide text-red-800">
-                  Low AI Confidence Warning (&lt; 40%)
-                </p>
-                <p className="mt-0.5 text-xs text-red-700 leading-relaxed">
-                  The AI vision model scored this image below 40% for{" "}
-                  <strong>
-                    {ACTIVITY_LABELS[activityKey] ?? log.activity_type}
-                  </strong>
-                  . Verify manually.
-                </p>
-              </div>
-            </div>
-          )}
-
-          {/* 2. AI Screening Card */}
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+        {/* RIGHT COLUMN (5 cols): Submission Details, AI Band & Officer Decision */}
+        <div className="flex flex-col gap-5 lg:col-span-5">
+          {/* AI Screening Card */}
+          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#000098]/10 text-[#000098]">
-                  <Bot className="h-5 w-5" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-bold text-slate-900">
-                    AI Vision Screening
-                  </h2>
-                  <p className="text-[11px] text-slate-500">
-                    Automated activity &amp; authenticity check
-                  </p>
-                </div>
-              </div>
-
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                AI Screening Assessment
+              </span>
               <span
-                className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-extrabold ${aiBandInfo.badgeClass}`}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-bold ${
+                  aiBandInfo.band === "HIGH"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                    : aiBandInfo.band === "MEDIUM"
+                    ? "border-amber-200 bg-amber-50 text-amber-800"
+                    : aiBandInfo.band === "LOW"
+                    ? "border-rose-200 bg-rose-50 text-rose-700"
+                    : "border-slate-200 bg-slate-100 text-slate-600"
+                }`}
               >
+                {aiBandInfo.band === "HIGH" && (
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                )}
+                {aiBandInfo.band === "MEDIUM" && (
+                  <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
+                )}
+                {aiBandInfo.band === "LOW" && (
+                  <ShieldAlert className="h-3.5 w-3.5 text-rose-600" />
+                )}
                 {aiBandInfo.label}
               </span>
             </div>
 
-            {log.ai_score !== null &&
-            log.ai_score !== undefined ? (
-              <div className="mt-4">
-                <div className="flex items-baseline justify-between mb-1.5">
-                  <span className="text-xs font-bold text-slate-600">
-                    Confidence Score
-                  </span>
-                  <span className="text-xl font-black text-slate-900">
-                    {aiBandInfo.percentage}
-                  </span>
-                </div>
-                <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
-                  <div
-                    className={`h-full rounded-full transition-all duration-500 ${
-                      aiBandInfo.band === "HIGH"
-                        ? "bg-emerald-600"
-                        : aiBandInfo.band === "MEDIUM"
-                        ? "bg-amber-500"
-                        : "bg-red-600"
-                    }`}
-                    style={{
-                      width: `${Math.min(
-                        100,
-                        Math.max(4, Math.round(log.ai_score * 100))
-                      )}%`,
-                    }}
-                  />
-                </div>
-              </div>
-            ) : (
-              <p className="mt-3 rounded-xl bg-slate-50 px-3.5 py-2.5 text-xs font-semibold text-slate-600 border border-slate-200/80">
-                AI screening unavailable — manual verification required.
-              </p>
-            )}
-          </section>
-
-          {/* 3. Submission Metadata Card */}
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
-            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
-              <div>
-                <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-                  Eco-Activity Type
-                </span>
-                <h3 className="mt-0.5 text-base font-extrabold text-[#000098]">
-                  {ACTIVITY_LABELS[activityKey] ?? log.activity_type}
-                </h3>
-              </div>
-
-              <span className="shrink-0 rounded-full bg-[#FFD700] px-3.5 py-1 text-xs font-black text-slate-950 shadow-2xs">
-                +{resolvedPoints} pts
+            <div className="mt-3 flex items-baseline justify-between">
+              <span className="text-2xl font-extrabold text-[#000098]">
+                {aiScore !== null
+                  ? aiBandInfo.percentage
+                  : "AI screening unavailable"}
               </span>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3 text-xs">
-              <div className="rounded-xl bg-slate-50 p-3 border border-slate-100">
-                <span className="flex items-center gap-1 text-[11px] font-semibold text-slate-400">
-                  <User className="h-3.5 w-3.5 text-[#000098]" />
-                  Learner
+              {aiScore !== null && (
+                <span className="text-xs font-medium text-slate-500">
+                  Raw score: {aiScore.toFixed(3)}
                 </span>
-                <p className="mt-1 font-bold text-slate-900 truncate">
-                  {learnerDisplay}
-                </p>
-              </div>
-
-              <div className="rounded-xl bg-slate-50 p-3 border border-slate-100">
-                <span className="flex items-center gap-1 text-[11px] font-semibold text-slate-400">
-                  <Users className="h-3.5 w-3.5 text-[#000098]" />
-                  Section
-                </span>
-                <p className="mt-1 font-bold text-slate-900 truncate">
-                  {sectionDisplay}
-                </p>
-              </div>
-
-              <div className="col-span-2 rounded-xl bg-slate-50 p-3 border border-slate-100 flex items-center justify-between">
-                <span className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
-                  <Calendar className="h-3.5 w-3.5 text-[#000098]" />
-                  Activity Date (Asia/Manila)
-                </span>
-                <span className="font-bold text-slate-900">
-                  {log.activity_date}
-                </span>
-              </div>
-            </div>
-
-            <div>
-              <span className="flex items-center gap-1.5 text-xs font-bold text-slate-700 mb-1.5">
-                <FileText className="h-3.5 w-3.5 text-[#000098]" />
-                Learner Description
-              </span>
-              {log.description ? (
-                <p className="rounded-xl bg-slate-50 p-3.5 text-xs sm:text-sm text-slate-700 leading-relaxed border border-slate-100">
-                  &ldquo;{log.description}&rdquo;
-                </p>
-              ) : (
-                <p className="rounded-xl bg-slate-50 p-3 text-xs italic text-slate-400 border border-slate-100">
-                  No written description provided.
-                </p>
               )}
             </div>
 
-            {/* If Already Rejected, Display Rejection Reason */}
-            {isRejected && log.rejection_reason && (
-              <div className="rounded-xl border border-red-200 bg-red-50 p-3.5">
-                <p className="text-[11px] font-extrabold uppercase tracking-wider text-red-800">
-                  Recorded Rejection Reason
-                </p>
-                <p className="mt-1 text-xs font-semibold text-red-900">
-                  {log.rejection_reason}
-                </p>
+            {aiScore !== null && (
+              <div className="mt-2.5 h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    aiBandInfo.band === "HIGH"
+                      ? "bg-ai-high"
+                      : aiBandInfo.band === "MEDIUM"
+                      ? "bg-ai-medium"
+                      : "bg-ai-low"
+                  }`}
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.max(4, Math.round(aiScore * 100))
+                    )}%`,
+                  }}
+                />
               </div>
             )}
-          </section>
+          </div>
 
-          {/* 4. Officer Decision Bar (Approve in #000098 • Reject in Red Outline) */}
-          {isPending && (
-            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-              <p className="text-xs font-bold text-slate-600 mb-3 flex items-center gap-1.5">
-                <ShieldCheck className="h-4 w-4 text-[#000098]" />
-                <span>Officer Verification Decision</span>
-              </p>
+          {/* Metadata Card */}
+          <div className="flex-1 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <h2 className="border-b border-slate-100 pb-3 text-sm font-bold text-[#000098]">
+              Submission Details
+            </h2>
 
-              <div className="grid grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={() => setIsRejectModalOpen(true)}
-                  disabled={isApproving || isRejecting}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border-2 border-red-600 bg-white px-4 py-3 text-xs sm:text-sm font-extrabold text-red-700 transition hover:bg-red-50 active:scale-95 disabled:opacity-50"
-                >
-                  <XCircle className="h-4 w-4" />
-                  <span>Reject</span>
-                </button>
+            <dl className="mt-4 space-y-3.5 text-sm">
+              <div className="flex items-center justify-between gap-2">
+                <dt className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-500">
+                  <User className="h-4 w-4 text-slate-400" />
+                  Learner
+                </dt>
+                <dd className="font-bold text-slate-900">{learnerDisplay}</dd>
+              </div>
 
+              <div className="flex items-center justify-between gap-2">
+                <dt className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-500">
+                  <Users className="h-4 w-4 text-slate-400" />
+                  Section
+                </dt>
+                <dd className="font-semibold text-slate-800">
+                  {log.section_name || `Section #${log.section_id}`}
+                </dd>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <dt className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-500">
+                  <ActivityIcon className="h-4 w-4 text-slate-400" />
+                  Activity Type
+                </dt>
+                <dd>
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 text-xs font-bold ${activityMeta.badgeBg} ${activityMeta.badgeText} ${activityMeta.badgeBorder}`}
+                  >
+                    <ActivityIcon className="h-3.5 w-3.5" />
+                    {ACTIVITY_LABELS[activityKey]}
+                  </span>
+                </dd>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <dt className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-500">
+                  <Calendar className="h-4 w-4 text-slate-400" />
+                  Activity Date
+                </dt>
+                <dd className="font-semibold text-slate-800">
+                  {log.activity_date}
+                </dd>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <dt className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-500">
+                  <Clock className="h-4 w-4 text-slate-400" />
+                  Submitted At
+                </dt>
+                <dd className="text-xs font-medium text-slate-600">
+                  {formatManilaDateTime(log.submitted_at || log.created_at)}
+                </dd>
+              </div>
+
+              <div className="pt-2">
+                <dt className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-500">
+                  <FileText className="h-4 w-4 text-slate-400" />
+                  Learner Reflection / Description
+                </dt>
+                <dd className="mt-2 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm leading-relaxed text-slate-700">
+                  {log.description ? (
+                    log.description
+                  ) : (
+                    <span className="italic text-slate-400">
+                      No description provided by learner.
+                    </span>
+                  )}
+                </dd>
+              </div>
+            </dl>
+
+            {/* Previous Review Info if already verified/rejected */}
+            {!isPending && (
+              <div
+                className={`mt-5 rounded-xl border p-4 ${
+                  log.status === "VERIFIED"
+                    ? "border-emerald-200 bg-emerald-50/70 text-emerald-900"
+                    : "border-rose-200 bg-rose-50/70 text-rose-900"
+                }`}
+              >
+                <p className="text-xs font-bold uppercase tracking-wider">
+                  {log.status === "VERIFIED"
+                    ? "Verified Submission"
+                    : "Rejected Submission"}
+                </p>
+                {log.rejection_reason && (
+                  <p className="mt-1 text-sm font-semibold">
+                    Reason: {log.rejection_reason}
+                  </p>
+                )}
+                {log.rejection_note && (
+                  <p className="mt-0.5 text-xs">Note: {log.rejection_note}</p>
+                )}
+                {log.reviewed_at && (
+                  <p className="mt-1 text-xs opacity-80">
+                    Reviewed on {formatManilaDateTime(log.reviewed_at)}
+                    {log.reviewed_by_name ? ` by ${log.reviewed_by_name}` : ""}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Officer Decision Buttons */}
+            {isPending && (
+              <div className="mt-6 flex flex-col gap-3 border-t border-slate-100 pt-5 sm:flex-row">
                 <button
                   type="button"
                   onClick={handleApprove}
                   disabled={isApproving || isRejecting}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#000098] px-4 py-3 text-xs sm:text-sm font-extrabold text-white shadow-sm transition hover:bg-blue-900 active:scale-95 disabled:opacity-50"
+                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#000098] px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-blue-900 disabled:opacity-50"
                 >
                   {isApproving ? (
-                    <Loader2 className="h-4 w-4 animate-spin text-[#FFD700]" />
+                    <Loader2 className="h-4 w-4 animate-spin" />
                   ) : (
                     <CheckCircle2 className="h-4 w-4 text-[#FFD700]" />
                   )}
-                  <span>{isApproving ? "Approving..." : "Approve"}</span>
+                  Approve (+{pointsValue} pts)
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setRejectModalOpen(true)}
+                  disabled={isApproving || isRejecting}
+                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl border-2 border-rose-600 bg-white px-5 py-3 text-sm font-bold text-rose-600 transition hover:bg-rose-50 disabled:opacity-50"
+                >
+                  <XCircle className="h-4 w-4" />
+                  Reject
                 </button>
               </div>
-            </section>
-          )}
+            )}
+          </div>
         </div>
       </div>
 
-      {/* =====================================================================
-          REJECT SUBMISSION MODAL (Preset Reasons + Optional Note max 255 chars)
-      ===================================================================== */}
-      {isRejectModalOpen && (
+      {/* Fullscreen Lightbox Modal */}
+      {lightboxOpen && photoUrl && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-xs"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="reject-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 p-4"
+          onClick={() => setLightboxOpen(false)}
         >
-          <div className="w-full max-w-md overflow-hidden rounded-2xl bg-white shadow-2xl border border-slate-200">
-            <div className="flex items-center justify-between bg-[#000098] px-5 py-3.5 text-white">
-              <h2 id="reject-modal-title" className="text-sm font-bold">
-                Reject Eco-Log #{resolvedLogId}
-              </h2>
+          <button
+            type="button"
+            onClick={() => setLightboxOpen(false)}
+            className="fixed top-5 right-5 inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white transition hover:bg-white/20"
+            aria-label="Close full screen preview"
+          >
+            <X className="h-5 w-5" />
+          </button>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={photoUrl}
+            alt={`Full size evidence for Log #${resolvedId}`}
+            className="max-h-[90vh] max-w-[92vw] rounded-lg object-contain shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
+
+      {/* Reject Reason Modal */}
+      {rejectModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
+                  <XCircle className="h-5 w-5" />
+                </span>
+                <div>
+                  <h3 className="text-lg font-bold text-[#000098]">
+                    Reject Submission #{resolvedId}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Select a clear reason so the learner can improve next time.
+                  </p>
+                </div>
+              </div>
               <button
                 type="button"
-                onClick={() => setIsRejectModalOpen(false)}
-                className="rounded-lg bg-white/10 p-1 text-white hover:bg-white/20"
-                aria-label="Close modal"
+                onClick={() => setRejectModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
               >
-                <X className="h-4 w-4" />
+                <X className="h-5 w-5" />
               </button>
             </div>
 
-            <form onSubmit={handleConfirmReject} className="p-5 space-y-4">
+            <form onSubmit={handleConfirmReject} className="mt-5 space-y-4">
               <div>
-                <label className="block text-xs font-extrabold uppercase tracking-wider text-slate-700 mb-2">
-                  Select Preset Rejection Reason *
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">
+                  Preset Rejection Reason
                 </label>
-                <div className="space-y-1.5">
-                  {REJECTION_REASONS.map((reasonOption) => {
-                    const isSelected = selectedReason === reasonOption;
-                    return (
-                      <label
-                        key={reasonOption}
-                        className={`flex cursor-pointer items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs font-bold transition ${
-                          isSelected
-                            ? "border-red-600 bg-red-50 text-red-950"
-                            : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                        }`}
-                      >
-                        <input
-                          type="radio"
-                          name="rejectionReason"
-                          value={reasonOption}
-                          checked={isSelected}
-                          onChange={() => setSelectedReason(reasonOption)}
-                          className="h-3.5 w-3.5 accent-red-600"
-                        />
-                        <span>{reasonOption}</span>
-                      </label>
-                    );
-                  })}
-                </div>
+                <select
+                  value={selectedReason}
+                  onChange={(e) => setSelectedReason(e.target.value)}
+                  className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-900 focus:border-[#000098] focus:outline-none"
+                >
+                  {REJECTION_REASONS.map((reason) => (
+                    <option key={reason} value={reason}>
+                      {reason}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label
-                    htmlFor="rejection-note"
-                    className="text-xs font-bold text-slate-700"
-                  >
-                    Optional Reviewer Note
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">
+                    Additional Officer Note (Optional)
                   </label>
-                  <span className="text-[11px] font-semibold text-slate-400">
+                  <span className="text-xs text-slate-400">
                     {rejectionNote.length}/255
                   </span>
                 </div>
                 <textarea
-                  id="rejection-note"
                   rows={3}
                   maxLength={255}
                   value={rejectionNote}
                   onChange={(e) => setRejectionNote(e.target.value)}
-                  placeholder="Add helpful feedback so the learner knows how to fix their submission..."
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-900 focus:border-[#000098] focus:bg-white focus:outline-none"
+                  placeholder="Provide constructive feedback for the learner..."
+                  className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-900 focus:border-[#000098] focus:outline-none"
                 />
               </div>
 
-              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
+              <div className="flex items-center justify-end gap-2.5 pt-2">
                 <button
                   type="button"
-                  onClick={() => setIsRejectModalOpen(false)}
+                  onClick={() => setRejectModalOpen(false)}
                   disabled={isRejecting}
-                  className="rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                  className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={isRejecting}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-4 py-2.5 text-xs font-extrabold text-white shadow-xs hover:bg-red-700 disabled:opacity-50"
+                  className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-rose-700 disabled:opacity-50"
                 >
-                  {isRejecting ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <XCircle className="h-4 w-4" />
-                  )}
-                  <span>Confirm Reject</span>
+                  {isRejecting && <Loader2 className="h-4 w-4 animate-spin" />}
+                  Confirm Rejection
                 </button>
               </div>
             </form>
           </div>
-        </div>
-      )}
-
-      {/* =====================================================================
-          FULL-SCREEN PHOTO LIGHTBOX
-      ===================================================================== */}
-      {isLightboxOpen && photoUrl && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4"
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setIsLightboxOpen(false)}
-        >
-          <button
-            type="button"
-            onClick={() => setIsLightboxOpen(false)}
-            className="absolute top-4 right-4 rounded-xl bg-white/15 p-2 text-white hover:bg-white/25"
-            aria-label="Close Full Screen"
-          >
-            <X className="h-6 w-6" />
-          </button>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={photoUrl}
-            alt={`Full screen eco-log #${resolvedLogId}`}
-            className="max-h-[90vh] max-w-[95vw] object-contain rounded-lg"
-            onClick={(e) => e.stopPropagation()}
-          />
         </div>
       )}
     </div>

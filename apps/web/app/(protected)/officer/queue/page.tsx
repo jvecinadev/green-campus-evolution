@@ -13,7 +13,9 @@ import {
 } from "lucide-react";
 import {
   ACTIVITY_LABELS,
+  ACTIVITY_POINTS,
   ACTIVITY_TYPES,
+  ActivityType,
   getAIConfidenceBand,
 } from "@/lib/constants";
 import { apiFetch, ApiError } from "@/lib/api";
@@ -25,8 +27,47 @@ import {
 import { toast } from "sonner";
 import { formatDistanceToNow } from "date-fns";
 
+type QueueLogItem = EcoLog & {
+  log_id?: number;
+  points_value?: number;
+  points_awarded?: number;
+  ai_score?: number | null;
+  ai_band?: string | null;
+  duplicate_of_log_id?: number | null;
+  submitted_at?: string;
+  full_name?: string;
+};
+
+function resolveLogId(log: QueueLogItem): number {
+  return log.log_id ?? log.id;
+}
+
+function resolvePoints(log: QueueLogItem): number {
+  const activityKey = log.activity_type as ActivityType;
+  return (
+    log.points_value ??
+    log.points_awarded ??
+    log.points ??
+    ACTIVITY_POINTS[activityKey] ??
+    0
+  );
+}
+
+function resolveAiScore(log: QueueLogItem): number | null {
+  const score = log.ai_score ?? log.ai_score;
+  return score !== undefined ? score : null;
+}
+
+function formatElapsedTime(log: QueueLogItem): string {
+  const rawDate = log.created_at || log.submitted_at || log.activity_date;
+  if (!rawDate) return "Recently";
+  const parsed = new Date(rawDate);
+  if (Number.isNaN(parsed.getTime())) return String(rawDate);
+  return formatDistanceToNow(parsed, { addSuffix: true });
+}
+
 export default function OfficerVerificationQueuePage() {
-  const [logs, setLogs] = useState<EcoLog[]>([]);
+  const [logs, setLogs] = useState<QueueLogItem[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   const [sectionId, setSectionId] = useState<string>("");
@@ -38,12 +79,11 @@ export default function OfficerVerificationQueuePage() {
   const [confirmDialogOpen, setConfirmDialogOpen] = useState<boolean>(false);
   const [isBulkApproving, setIsBulkApproving] = useState<boolean>(false);
 
-  const isEligibleForBulkApprove = useCallback((log: EcoLog): boolean => {
+  const isEligibleForBulkApprove = useCallback((log: QueueLogItem): boolean => {
+    const score = resolveAiScore(log);
     const isLowAi =
       log.ai_band === "LOW" ||
-      (log.ai_score !== null &&
-        log.ai_score !== undefined &&
-        log.ai_score < 0.4);
+      (score !== null && score < 0.4);
     const isDuplicate = Boolean(
       log.is_duplicate_flag || log.duplicate_of_log_id
     );
@@ -53,7 +93,7 @@ export default function OfficerVerificationQueuePage() {
   const fetchQueue = useCallback(async () => {
     try {
       setIsLoading(true);
-      const data = await apiFetch<PaginatedLogsResponse | EcoLog[]>(
+      const data = await apiFetch<PaginatedLogsResponse | QueueLogItem[]>(
         "/verification/queue",
         {
           params: {
@@ -68,7 +108,9 @@ export default function OfficerVerificationQueuePage() {
         }
       );
 
-      const items = Array.isArray(data) ? data : data.items ?? [];
+      const items = Array.isArray(data)
+        ? data
+        : (data.items as QueueLogItem[]) ?? [];
       setLogs(items);
       setSelectedIds([]);
     } catch (err) {
@@ -89,12 +131,15 @@ export default function OfficerVerificationQueuePage() {
     [logs, isEligibleForBulkApprove]
   );
 
-  const handleToggleRow = (log: EcoLog) => {
+  const handleToggleRow = (log: QueueLogItem) => {
     if (!isEligibleForBulkApprove(log)) return;
+    const logId = resolveLogId(log);
+    if (!logId) return;
+
     setSelectedIds((prev) =>
-      prev.includes(log.id)
-        ? prev.filter((id) => id !== log.id)
-        : [...prev, log.id]
+      prev.includes(logId)
+        ? prev.filter((id) => id !== logId)
+        : [...prev, logId]
     );
   };
 
@@ -102,7 +147,11 @@ export default function OfficerVerificationQueuePage() {
     if (selectedIds.length === eligibleLogs.length) {
       setSelectedIds([]);
     } else {
-      setSelectedIds(eligibleLogs.map((l) => l.id));
+      setSelectedIds(
+        eligibleLogs
+          .map((l) => resolveLogId(l))
+          .filter((id): id is number => Boolean(id))
+      );
     }
   };
 
@@ -115,7 +164,7 @@ export default function OfficerVerificationQueuePage() {
         "/verification/bulk-approve",
         {
           method: "POST",
-          body: { log_ids: selectedIds },
+          body: JSON.stringify({ log_ids: selectedIds }),
         }
       );
 
@@ -148,10 +197,10 @@ export default function OfficerVerificationQueuePage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="w-full space-y-6 pb-8">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-extrabold text-brand-blue">
+          <h1 className="text-2xl font-bold text-[#000098]">
             Verification Queue
           </h1>
           <p className="mt-1 text-sm text-slate-600">
@@ -169,13 +218,14 @@ export default function OfficerVerificationQueuePage() {
           type="button"
           disabled={selectedIds.length === 0}
           onClick={() => setConfirmDialogOpen(true)}
-          className="inline-flex items-center justify-center gap-2 rounded-xl bg-brand-blue px-5 py-2.5 text-sm font-bold text-white shadow-md transition hover:bg-brand-blue-hover focus:outline-none focus:ring-2 focus:ring-brand-gold disabled:cursor-not-allowed disabled:opacity-50"
+          className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#000098] px-5 py-2.5 text-sm font-bold text-white shadow-md transition hover:bg-blue-900 focus:outline-none focus:ring-2 focus:ring-[#FFD700] disabled:cursor-not-allowed disabled:opacity-50"
         >
-          <ShieldCheck className="h-4 w-4 text-brand-gold" />
+          <ShieldCheck className="h-4 w-4 text-[#FFD700]" />
           Bulk Approve ({selectedIds.length})
         </button>
       </div>
 
+      {/* Filters Bar */}
       <div className="grid grid-cols-1 gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:grid-cols-4">
         <div>
           <label className="block text-xs font-bold text-slate-700">
@@ -240,10 +290,11 @@ export default function OfficerVerificationQueuePage() {
         </div>
       </div>
 
+      {/* Queue Table */}
       <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
         <div className="overflow-x-auto">
           <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
-            <thead className="bg-brand-blue text-xs font-bold uppercase tracking-wider text-white">
+            <thead className="bg-[#000098] text-xs font-bold uppercase tracking-wider text-white">
               <tr>
                 <th scope="col" className="px-4 py-3.5">
                   <input
@@ -254,7 +305,7 @@ export default function OfficerVerificationQueuePage() {
                       selectedIds.length === eligibleLogs.length
                     }
                     onChange={handleToggleSelectAllEligible}
-                    className="h-4 w-4 rounded border-white/40 text-brand-gold focus:ring-brand-gold"
+                    className="h-4 w-4 rounded border-white/40 accent-[#FFD700]"
                   />
                 </th>
                 <th scope="col" className="px-4 py-3.5">
@@ -281,7 +332,7 @@ export default function OfficerVerificationQueuePage() {
               {isLoading ? (
                 <tr>
                   <td colSpan={7} className="py-12 text-center text-slate-500">
-                    <Loader2 className="mx-auto h-6 w-6 animate-spin text-brand-blue" />
+                    <Loader2 className="mx-auto h-6 w-6 animate-spin text-[#000098]" />
                     <p className="mt-2 text-xs font-medium">
                       Loading verification queue...
                     </p>
@@ -298,15 +349,22 @@ export default function OfficerVerificationQueuePage() {
                 </tr>
               ) : (
                 logs.map((log) => {
-                  const aiInfo = getAIConfidenceBand(log.ai_score);
+                  const logId = resolveLogId(log);
+                  const pointsValue = resolvePoints(log);
+                  const aiScore = resolveAiScore(log);
+                  const aiInfo = getAIConfidenceBand(aiScore);
                   const eligible = isEligibleForBulkApprove(log);
                   const isDuplicate = Boolean(
                     log.is_duplicate_flag || log.duplicate_of_log_id
                   );
+                  const learnerName =
+                    log.learner_name ||
+                    log.full_name ||
+                    `Learner #${log.learner_id}`;
 
                   return (
                     <tr
-                      key={log.id}
+                      key={logId}
                       className={`transition ${
                         !eligible
                           ? "bg-red-50/40 hover:bg-red-50/70"
@@ -317,49 +375,52 @@ export default function OfficerVerificationQueuePage() {
                         <input
                           type="checkbox"
                           disabled={!eligible}
-                          checked={selectedIds.includes(log.id)}
+                          checked={selectedIds.includes(logId)}
                           onChange={() => handleToggleRow(log)}
-                          aria-label={`Select log #${log.id} by ${
-                            log.learner_name || "Learner"
-                          }`}
+                          aria-label={`Select log #${logId} by ${learnerName}`}
                           title={
                             !eligible
                               ? "Excluded from bulk approve due to LOW AI confidence or Duplicate flag"
                               : "Select for bulk approve"
                           }
-                          className="h-4 w-4 rounded border-slate-300 text-brand-blue focus:ring-brand-blue disabled:cursor-not-allowed disabled:opacity-35"
+                          className="h-4 w-4 rounded border-slate-300 accent-[#000098] disabled:cursor-not-allowed disabled:opacity-35"
                         />
                       </td>
                       <td className="px-4 py-3.5">
-                        <p className="font-bold text-slate-900">
-                          {log.learner_name || `Learner #${log.learner_id}`}
-                        </p>
+                        <div className="flex items-center gap-2">
+                          <p className="font-bold text-slate-900">
+                            {learnerName}
+                          </p>
+                          <span className="text-[11px] font-semibold text-slate-400">
+                            #{logId}
+                          </span>
+                        </div>
                         <p className="text-xs text-slate-500">
                           {log.section_name || `Section #${log.section_id}`}
                         </p>
                       </td>
                       <td className="px-4 py-3.5">
                         <span className="font-semibold text-slate-800">
-                          {ACTIVITY_LABELS[log.activity_type] ??
+                          {ACTIVITY_LABELS[log.activity_type as ActivityType] ??
                             log.activity_type}
                         </span>
-                        <span className="ml-2 inline-flex items-center rounded-full bg-brand-gold px-2 py-0.5 text-xs font-extrabold text-brand-gold-foreground">
-                          +{log.points} pts
+                        <span className="ml-2 inline-flex items-center rounded-full bg-[#FFD700] px-2.5 py-0.5 text-xs font-black text-slate-950">
+                          +{pointsValue} pts
                         </span>
                       </td>
                       <td className="px-4 py-3.5 text-xs text-slate-600">
-                        {formatDistanceToNow(new Date(log.created_at), {
-                          addSuffix: true,
-                        })}
+                        {formatElapsedTime(log)}
                       </td>
                       <td className="px-4 py-3.5">
                         <span
-                          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs ${aiInfo.badgeClass}`}
+                          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-bold ${aiInfo.badgeClass}`}
                         >
                           {aiInfo.band === "LOW" && (
                             <AlertOctagon className="h-3.5 w-3.5 text-red-700" />
                           )}
-                          {aiInfo.label}
+                          {aiInfo.percentage !== "N/A"
+                            ? `${aiInfo.percentage} • ${aiInfo.band}`
+                            : aiInfo.label}
                         </span>
                       </td>
                       <td className="px-4 py-3.5">
@@ -374,10 +435,10 @@ export default function OfficerVerificationQueuePage() {
                       </td>
                       <td className="px-4 py-3.5 text-right">
                         <Link
-                          href={`/officer/review/${log.id}`}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-brand-blue px-3 py-1.5 text-xs font-bold text-white shadow-2xs transition hover:bg-brand-blue-hover"
+                          href={`/officer/review/${logId}`}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#000098] px-3.5 py-2 text-xs font-bold text-white shadow-2xs transition hover:bg-blue-900"
                         >
-                          <Eye className="h-3.5 w-3.5 text-brand-gold" />
+                          <Eye className="h-3.5 w-3.5 text-[#FFD700]" />
                           Inspect
                         </Link>
                       </td>
@@ -390,6 +451,7 @@ export default function OfficerVerificationQueuePage() {
         </div>
       </div>
 
+      {/* Bulk Approve Confirmation Modal */}
       {confirmDialogOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
@@ -400,7 +462,7 @@ export default function OfficerVerificationQueuePage() {
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
             <h2
               id="bulk-approve-title"
-              className="text-lg font-extrabold text-brand-blue"
+              className="text-lg font-extrabold text-[#000098]"
             >
               Confirm Bulk Approval
             </h2>
@@ -429,7 +491,7 @@ export default function OfficerVerificationQueuePage() {
                 type="button"
                 disabled={isBulkApproving}
                 onClick={handleBulkApproveConfirm}
-                className="inline-flex items-center gap-2 rounded-xl bg-brand-blue px-4 py-2 text-xs font-bold text-white shadow hover:bg-brand-blue-hover disabled:opacity-50"
+                className="inline-flex items-center gap-2 rounded-xl bg-[#000098] px-4 py-2 text-xs font-bold text-white shadow hover:bg-blue-900 disabled:opacity-50"
               >
                 {isBulkApproving ? (
                   <>
@@ -438,7 +500,7 @@ export default function OfficerVerificationQueuePage() {
                   </>
                 ) : (
                   <>
-                    <ShieldCheck className="h-4 w-4 text-brand-gold" />
+                    <ShieldCheck className="h-4 w-4 text-[#FFD700]" />
                     Approve {selectedIds.length} Logs
                   </>
                 )}

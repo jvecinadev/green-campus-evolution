@@ -23,6 +23,7 @@ export interface ProblemDetails {
 
 export interface UserMe {
   id: number;
+  user_id?: number;
   username: string;
   full_name: string;
   role: UserRole;
@@ -41,35 +42,50 @@ export interface EcoProfile {
   section_name: string | null;
   total_points: number;
   rank: LearnerRank;
+  current_rank?: LearnerRank;
   verified_logs_count: number;
   pending_logs_count: number;
   endorsements_received: number;
+  endorsements_received_count?: number;
 }
 
 export interface EcoLog {
   id: number;
+  log_id?: number;
   learner_id: number;
   learner_name?: string;
+  learner_full_name?: string;
+  learner_username?: string;
   section_id: number;
   section_name?: string;
   activity_type: ActivityType;
   activity_date: string;
   description: string | null;
   points: number;
+  points_value?: number;
+  points_awarded?: number;
   status: LogStatus;
   ai_score: number | null;
+  ai_confidence_score?: number | null;
   ai_band?: AIBand | null;
+  ai_confidence_band?: AIBand | null;
   is_duplicate_flag?: boolean;
+  is_duplicate?: boolean;
   duplicate_of_log_id?: number | null;
   rejection_reason?: string | null;
   rejection_note?: string | null;
   reviewed_by_name?: string | null;
   reviewed_at?: string | null;
   created_at: string;
+  submitted_at?: string;
   elapsed_hours?: number;
+  elapsed_time_label?: string;
   endorsement_count?: number;
+  endorsements_count?: number;
   has_endorsed?: boolean;
+  endorsed_by_me?: boolean;
   thumbnail_url?: string | null;
+  photo_url?: string | null;
 }
 
 export interface PaginatedLogsResponse {
@@ -81,7 +97,10 @@ export interface PaginatedLogsResponse {
 
 export interface SignedPhotoResponse {
   url: string;
+  signed_url?: string;
+  photo_url?: string;
   expires_at?: string;
+  expires_in_seconds?: number;
 }
 
 export interface BulkApproveFailure {
@@ -97,6 +116,7 @@ export interface BulkApproveResponse {
 
 export interface EndorsementAllowance {
   remaining: number;
+  remaining_today?: number;
   daily_limit: number;
   used_today: number;
 }
@@ -113,9 +133,13 @@ export interface SectionGardenState {
 
 export interface LeaderboardEntry {
   rank_position: number;
+  rank?: number;
   learner_id: number;
+  user_id?: number;
   full_name: string;
+  username?: string;
   learner_rank: LearnerRank;
+  current_rank?: LearnerRank;
   total_points: number;
   verified_logs_count: number;
 }
