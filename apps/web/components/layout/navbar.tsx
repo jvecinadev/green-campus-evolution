@@ -19,10 +19,10 @@ export function Navbar({
   const handleMenuClick = onToggleMobileMenu || onOpenMobileMenu;
 
   return (
-    <header className="sticky top-0 z-30 h-16 w-full bg-[#000098] text-white shadow-md border-b border-white/15">
-      <div className="h-full max-w-[1600px] mx-auto px-3 sm:px-6 flex items-center justify-between gap-2">
+    <header className="sticky top-0 z-30 h-16 w-full bg-[#000098] text-white shadow-md border-b border-white/20">
+      <div className="h-full max-w-[1600px] mx-auto px-4 sm:px-6 flex items-center justify-between gap-3">
         {/* Left: Hamburger + Brand */}
-        <div className="flex items-center gap-2.5 sm:gap-3">
+        <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={handleMenuClick}
@@ -36,41 +36,41 @@ export function Navbar({
             href="/"
             className="flex items-center gap-2.5 group focus:outline-none"
           >
-            <div className="w-9 h-9 rounded-xl bg-[#FFD700] text-slate-950 flex items-center justify-center shadow-sm font-black shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-[#FFD700] text-[#000098] flex items-center justify-center shadow-sm font-black shrink-0">
               <Leaf className="w-5 h-5 fill-emerald-700 text-emerald-950" />
             </div>
             <div className="leading-tight">
-              <span className="font-extrabold tracking-tight text-sm sm:text-base block text-white">
+              <span className="font-bold tracking-tight text-sm sm:text-base block text-white">
                 Green Campus
               </span>
-              <span className="text-[10px] sm:text-xs text-[#FFD700] font-bold tracking-wider uppercase block">
+              <span className="text-xs text-[#FFD700] font-bold tracking-wider uppercase block">
                 Evolution
               </span>
             </div>
           </Link>
         </div>
 
-        {/* Right: Notifications, Clickable Profile Link & Logout */}
+        {/* Right: Notifications, User Identity & Logout */}
         {user && (
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex items-center gap-2.5 sm:gap-3">
             <NotificationsPopover />
 
             <Link
               href="/profile"
-              title="View My Profile & Security"
-              className="flex items-center gap-2 pl-2 border-l border-white/20 hover:opacity-90 transition-opacity"
+              title="View My Profile"
+              className="flex items-center gap-2.5 pl-3 border-l border-white/20 hover:opacity-90 transition-opacity"
             >
               <div className="hidden sm:flex flex-col items-end leading-tight">
-                <span className="text-xs font-bold text-white truncate max-w-[160px]">
+                <span className="text-sm font-bold text-white truncate max-w-44">
                   {user.full_name || user.username}
                 </span>
-                <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-[#FFD700] text-slate-950 uppercase tracking-wider mt-0.5">
+                <span className="text-xs font-bold tracking-wider px-2 py-0.5 rounded bg-[#FFD700] text-[#000098] uppercase mt-0.5">
                   {user.role}
                 </span>
               </div>
 
-              <div className="w-8 h-8 rounded-xl bg-white/15 hover:bg-[#FFD700] hover:text-slate-950 flex items-center justify-center text-white font-bold text-xs transition-colors">
-                <User className="w-4 h-4" />
+              <div className="w-9 h-9 rounded-full bg-[#FFD700] text-[#000098] flex items-center justify-center font-bold shadow-xs">
+                <User className="w-4 h-4 stroke-[2.5]" />
               </div>
             </Link>
 
@@ -78,9 +78,9 @@ export function Navbar({
               type="button"
               onClick={() => logout()}
               title="Sign out"
-              className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-white/10 hover:bg-red-600 text-white text-xs font-bold transition-colors focus:outline-none focus:ring-2 focus:ring-[#FFD700]"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-red-600 text-white text-xs font-bold transition-colors focus:outline-none focus:ring-2 focus:ring-[#FFD700]"
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut className="w-4 h-4 text-[#FFD700]" />
               <span className="hidden md:inline">Logout</span>
             </button>
           </div>

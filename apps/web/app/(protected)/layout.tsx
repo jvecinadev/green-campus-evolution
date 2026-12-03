@@ -8,11 +8,11 @@ import { Navbar } from "@/components/layout/navbar";
 import { Sidebar } from "@/components/layout/sidebar";
 import { useAuth } from "@/context/auth-context";
 import {
-  LayoutDashboard,
   Camera,
   FileCheck2,
-  Users,
+  LayoutDashboard,
   Sprout,
+  Users,
 } from "lucide-react";
 
 export default function ProtectedLayout({
@@ -25,7 +25,9 @@ export default function ProtectedLayout({
   const { user } = useAuth();
 
   const isLearner =
-    user?.role === "LEARNER" || pathname.startsWith("/learner");
+    String(user?.role || "")
+      .toUpperCase()
+      .includes("LEARNER") || pathname.startsWith("/learner");
 
   return (
     <RoleGuard>
@@ -43,25 +45,23 @@ export default function ProtectedLayout({
               isLearner ? "pb-24 lg:pb-8" : "pb-8"
             }`}
           >
-            <div className="mx-auto max-w-7xl p-4 sm:p-6 lg:p-8">
-              {children}
-            </div>
+            <div className="max-w-5xl mx-auto px-6 py-8">{children}</div>
           </main>
         </div>
 
-        {/* Native-style Mobile Bottom Navigation Bar for Learners */}
+        {/* Mobile Bottom Navigation Bar for Learners */}
         {isLearner && (
           <nav
             aria-label="Learner mobile navigation"
-            className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 shadow-[0_-4px_12px_rgba(0,0,0,0.06)] px-2 py-1.5"
+            className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-[#000098] text-white border-t border-white/20 shadow-lg px-2 py-1.5"
           >
             <div className="grid grid-cols-5 items-center max-w-md mx-auto">
               <Link
                 href="/learner/dashboard"
                 className={`flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-bold transition-colors ${
                   pathname === "/learner/dashboard"
-                    ? "text-[#000098]"
-                    : "text-slate-500 hover:text-slate-900"
+                    ? "text-[#FFD700]"
+                    : "text-white/80 hover:text-white"
                 }`}
               >
                 <LayoutDashboard className="w-5 h-5 mb-0.5" />
@@ -72,19 +72,18 @@ export default function ProtectedLayout({
                 href="/learner/logs"
                 className={`flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-bold transition-colors ${
                   pathname.startsWith("/learner/logs")
-                    ? "text-[#000098]"
-                    : "text-slate-500 hover:text-slate-900"
+                    ? "text-[#FFD700]"
+                    : "text-white/80 hover:text-white"
                 }`}
               >
                 <FileCheck2 className="w-5 h-5 mb-0.5" />
                 <span>My Logs</span>
               </Link>
 
-              {/* Center Raised Gold CTA Button */}
               <div className="flex justify-center">
                 <Link
                   href="/learner/submit"
-                  className="flex flex-col items-center justify-center -mt-5 w-14 h-14 rounded-2xl bg-[#FFD700] text-slate-950 shadow-lg border-2 border-white active:scale-95 transition-transform"
+                  className="flex flex-col items-center justify-center -mt-5 w-14 h-14 rounded-2xl bg-[#FFD700] text-[#000098] shadow-lg border-2 border-white active:scale-95 transition-transform"
                   aria-label="Log Eco-Action Photo"
                 >
                   <Camera className="w-6 h-6 stroke-[2.5]" />
@@ -98,8 +97,8 @@ export default function ProtectedLayout({
                 href="/learner/feed"
                 className={`flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-bold transition-colors ${
                   pathname.startsWith("/learner/feed")
-                    ? "text-[#000098]"
-                    : "text-slate-500 hover:text-slate-900"
+                    ? "text-[#FFD700]"
+                    : "text-white/80 hover:text-white"
                 }`}
               >
                 <Users className="w-5 h-5 mb-0.5" />
@@ -110,8 +109,8 @@ export default function ProtectedLayout({
                 href="/learner/garden"
                 className={`flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-bold transition-colors ${
                   pathname.startsWith("/learner/garden")
-                    ? "text-[#000098]"
-                    : "text-slate-500 hover:text-slate-900"
+                    ? "text-[#FFD700]"
+                    : "text-white/80 hover:text-white"
                 }`}
               >
                 <Sprout className="w-5 h-5 mb-0.5" />

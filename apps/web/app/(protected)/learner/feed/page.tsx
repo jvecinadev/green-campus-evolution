@@ -217,7 +217,7 @@ export default function LearnerSectionFeedPage() {
                     className={`inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-black shadow-xs transition active:scale-95 ${
                       alreadyEndorsed
                         ? "bg-emerald-100 text-emerald-900 border border-emerald-300"
-                        : "bg-[#FFD700] text-slate-950 hover:bg-[#e6c200] disabled:opacity-45 disabled:cursor-not-allowed"
+                        : "bg-[#FFD700] text-slate-950 hover:bg-brand-gold-hover disabled:opacity-45 disabled:cursor-not-allowed"
                     }`}
                   >
                     {endorsingId === log.id ? (
