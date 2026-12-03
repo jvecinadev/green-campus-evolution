@@ -2,12 +2,14 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  AlertCircle,
   Award,
   CheckCircle2,
   Crown,
   Flower2,
   Loader2,
   Lock,
+  RefreshCw,
   Sparkles,
   Sprout,
   Trees,
@@ -15,22 +17,122 @@ import {
   Users,
 } from "lucide-react";
 import { apiFetch, ApiError } from "@/lib/api";
-import {
-  EcoProfile,
-  LeaderboardEntry,
-  SectionGardenState,
-} from "@/types/api";
-import { LEARNER_RANK_META, LearnerRank, GardenStage } from "@/lib/constants";
 import { useAuth } from "@/context/auth-context";
-import { toast } from "sonner";
+import { LEARNER_RANK_META } from "@/lib/constants";
+import type { GardenStage, LearnerRank } from "@/lib/constants";
 
-interface SectionStandingItem {
-  rank?: number;
-  section_id: number;
-  section_name: string;
-  total_points: number;
-  garden_stage: string;
-}
+type MeApiResponse = {
+  user_id?: string | number | null;
+  id?: string | number | null;
+  username?: string | null;
+  full_name?: string | null;
+  section_id?: number | string | null;
+  section_name?: string | null;
+};
+
+type ProfileSectionResponse = {
+  section_id?: number | string | null;
+  section_name?: string | null;
+};
+
+type GardenApiResponse = {
+  section_id?: number | string | null;
+  section_name?: string | null;
+  total_points?: number | string | null;
+  garden_stage?: string | null;
+  next_stage?: string | null;
+  points_to_next_stage?: number | string | null;
+  progress_percentage?: number | string | null;
+};
+
+type GardenData = {
+  sectionId: number | null;
+  sectionName: string;
+  totalPoints: number;
+  stage: GardenStage;
+  nextStage: GardenStage | null;
+  pointsToNextStage?: number;
+  progressPercentage?: number;
+};
+
+type ApiLeaderboardEntry = {
+  rank?: number | string | null;
+  rank_position?: number | string | null;
+  user_id?: string | number | null;
+  learner_id?: string | number | null;
+  id?: string | number | null;
+  full_name?: string | null;
+  learner_name?: string | null;
+  username?: string | null;
+  total_points?: number | string | null;
+  points?: number | string | null;
+  eco_rank?: string | null;
+  current_rank?: string | null;
+  learner_rank?: string | null;
+};
+
+type LeaderboardApiResponse =
+  | ApiLeaderboardEntry[]
+  | {
+      top_10?: ApiLeaderboardEntry[] | null;
+      items?: ApiLeaderboardEntry[] | null;
+      leaderboard?: ApiLeaderboardEntry[] | null;
+      entries?: ApiLeaderboardEntry[] | null;
+      my_position?: ApiLeaderboardEntry | null;
+      total_learners?: number | string | null;
+      section_name?: string | null;
+    };
+
+type LeaderboardRow = {
+  key: string;
+  userId: string | null;
+  username: string | null;
+  fullName: string;
+  rankPosition: number;
+  learnerRank: LearnerRank;
+  totalPoints: number;
+};
+
+type LeaderboardData = {
+  entries: LeaderboardRow[];
+  myPosition: LeaderboardRow | null;
+  totalLearners: number | null;
+  sectionName: string | null;
+};
+
+type ApiSectionStanding = {
+  rank?: number | string | null;
+  rank_position?: number | string | null;
+  section_id?: number | string | null;
+  section_name?: string | null;
+  total_points?: number | string | null;
+  points?: number | string | null;
+  garden_stage?: string | null;
+};
+
+type SectionStandingsResponse =
+  | ApiSectionStanding[]
+  | {
+      items?: ApiSectionStanding[] | null;
+      standings?: ApiSectionStanding[] | null;
+      sections?: ApiSectionStanding[] | null;
+    };
+
+type SectionStanding = {
+  rank: number;
+  sectionId: number;
+  sectionName: string;
+  totalPoints: number;
+  gardenStage: GardenStage;
+};
+
+type AuthUserLike = {
+  id?: string | number | null;
+  user_id?: string | number | null;
+  username?: string | null;
+  section_id?: string | number | null;
+  section_name?: string | null;
+};
 
 const GARDEN_STAGES_ORDER: GardenStage[] = [
   "Barren_Plot",
@@ -47,438 +149,902 @@ const GARDEN_STAGE_CONFIG: Record<
     subtitle: string;
     minPoints: number;
     nextPoints: number | null;
-    skyGradient: string;
-    badgeBg: string;
   }
 > = {
   Barren_Plot: {
     step: 1,
     title: "Barren Plot",
-    subtitle: "Freshly tilled campus soil waiting for your section's first seeds.",
+    subtitle: "Freshly tilled soil, ready for your section's first seeds.",
     minPoints: 0,
     nextPoints: 250,
-    skyGradient: "from-sky-200 via-amber-50 to-orange-100",
-    badgeBg: "bg-amber-900/80 text-amber-100",
   },
   Seedling_Bed: {
     step: 2,
     title: "Seedling Bed",
-    subtitle: "Young green shoots are sprouting across your section plot!",
+    subtitle: "Young shoots are taking root across your section garden.",
     minPoints: 250,
     nextPoints: 600,
-    skyGradient: "from-sky-300 via-sky-100 to-lime-100",
-    badgeBg: "bg-lime-800/85 text-lime-100",
   },
   Blooming_Garden: {
     step: 3,
     title: "Blooming Garden",
-    subtitle: "Vibrant native flowers and pollinators thrive in your garden!",
+    subtitle: "Flowers and pollinators are bringing your garden to life.",
     minPoints: 600,
     nextPoints: 1200,
-    skyGradient: "from-sky-400 via-sky-200 to-emerald-100",
-    badgeBg: "bg-emerald-800/85 text-emerald-100",
   },
   Eco_Sanctuary: {
     step: 4,
     title: "Eco-Sanctuary",
-    subtitle: "A lush, self-sustaining campus forest sanctuary in full glory!",
+    subtitle: "A thriving, self-sustaining campus garden in full bloom.",
     minPoints: 1200,
     nextPoints: null,
-    skyGradient: "from-indigo-900 via-teal-700 to-emerald-400",
-    badgeBg: "bg-[#000098] text-[#FFD700]",
   },
 };
 
-function normalizeGardenStage(raw?: string): GardenStage {
-  if (!raw) return "Barren_Plot";
-  if (raw.includes("Sanctuary")) return "Eco_Sanctuary";
-  if (raw.includes("Blooming")) return "Blooming_Garden";
-  if (raw.includes("Seedling")) return "Seedling_Bed";
+const GARDEN_SCENE_PALETTE: Record<
+  GardenStage,
+  {
+    sky: string;
+    hills: string;
+    meadow: string;
+    foreground: string;
+    header: string;
+    subtitle: string;
+    cloud: string;
+    sun: string;
+  }
+> = {
+  Barren_Plot: {
+    sky: "bg-linear-to-b from-sky-200 via-amber-50 to-orange-100",
+    hills: "bg-stone-400",
+    meadow: "bg-linear-to-b from-amber-700 via-lime-800 to-lime-900",
+    foreground: "bg-linear-to-b from-lime-800 to-emerald-950",
+    header: "text-slate-950",
+    subtitle: "text-slate-700",
+    cloud: "bg-white/85",
+    sun: "bg-amber-300",
+  },
+  Seedling_Bed: {
+    sky: "bg-linear-to-b from-sky-300 via-sky-100 to-lime-100",
+    hills: "bg-lime-400",
+    meadow: "bg-linear-to-b from-lime-600 via-green-700 to-emerald-900",
+    foreground: "bg-linear-to-b from-green-700 to-emerald-950",
+    header: "text-slate-950",
+    subtitle: "text-slate-700",
+    cloud: "bg-white/80",
+    sun: "bg-amber-300",
+  },
+  Blooming_Garden: {
+    sky: "bg-linear-to-b from-sky-400 via-sky-200 to-emerald-100",
+    hills: "bg-emerald-400",
+    meadow: "bg-linear-to-b from-emerald-500 via-green-700 to-emerald-950",
+    foreground: "bg-linear-to-b from-green-700 to-emerald-950",
+    header: "text-slate-950",
+    subtitle: "text-slate-700",
+    cloud: "bg-white/75",
+    sun: "bg-amber-300",
+  },
+  Eco_Sanctuary: {
+    sky: "bg-linear-to-b from-indigo-950 via-teal-800 to-emerald-500",
+    hills: "bg-emerald-800",
+    meadow: "bg-linear-to-b from-emerald-600 via-emerald-800 to-emerald-950",
+    foreground: "bg-linear-to-b from-emerald-800 to-slate-950",
+    header: "text-white",
+    subtitle: "text-emerald-100",
+    cloud: "bg-white/30",
+    sun: "bg-amber-200",
+  },
+};
+
+const EMPTY_LEADERBOARD: LeaderboardData = {
+  entries: [],
+  myPosition: null,
+  totalLearners: null,
+  sectionName: null,
+};
+
+function toFiniteNumber(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value;
+  }
+
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+
+  return undefined;
+}
+
+function toPositiveInteger(value: unknown): number | undefined {
+  const parsed = toFiniteNumber(value);
+  if (parsed === undefined || parsed <= 0) return undefined;
+  return Math.floor(parsed);
+}
+
+function normalizeIdentifier(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+
+  const normalized = String(value).trim().toLowerCase();
+  return normalized.length > 0 ? normalized : null;
+}
+
+function normalizeRank(value: unknown): LearnerRank {
+  if (
+    value === "Eco_Seed" ||
+    value === "Sprout" ||
+    value === "Forest_Guardian"
+  ) {
+    return value;
+  }
+
+  return "Eco_Seed";
+}
+
+function normalizeGardenStage(value: unknown): GardenStage {
+  const stage = String(value ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+
+  if (stage.includes("sanctuary")) return "Eco_Sanctuary";
+  if (stage.includes("blooming")) return "Blooming_Garden";
+  if (stage.includes("seedling")) return "Seedling_Bed";
+
   return "Barren_Plot";
 }
 
-/**
- * High-Fidelity Layered SVG Diorama for the 4 Virtual Garden Stages
- */
-function HighFidelityGardenScene({ stage }: { stage: GardenStage }) {
-  const isSeedlingOrAbove =
-    stage === "Seedling_Bed" ||
-    stage === "Blooming_Garden" ||
-    stage === "Eco_Sanctuary";
-  const isBloomingOrAbove =
-    stage === "Blooming_Garden" || stage === "Eco_Sanctuary";
-  const isSanctuary = stage === "Eco_Sanctuary";
+function getApiErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof ApiError) {
+    return error.detail || error.message || fallback;
+  }
+
+  if (error instanceof Error && error.message) {
+    return error.message;
+  }
+
+  return fallback;
+}
+
+function normalizeGardenResponse(
+  response: GardenApiResponse,
+  fallbackSectionId: number,
+  fallbackSectionName: string | null
+): GardenData {
+  const stage = normalizeGardenStage(response.garden_stage);
+  const stageIndex = GARDEN_STAGES_ORDER.indexOf(stage);
+  const inferredNextStage =
+    stageIndex >= 0 ? GARDEN_STAGES_ORDER[stageIndex + 1] ?? null : null;
+
+  const suppliedNextStage =
+    typeof response.next_stage === "string" && response.next_stage.trim()
+      ? normalizeGardenStage(response.next_stage)
+      : undefined;
+
+  const nextStage =
+    stage === "Eco_Sanctuary"
+      ? null
+      : suppliedNextStage ?? inferredNextStage;
+
+  const pointsToNextStage = toFiniteNumber(response.points_to_next_stage);
+  const progressPercentage = toFiniteNumber(response.progress_percentage);
+
+  return {
+    sectionId:
+      toPositiveInteger(response.section_id) ?? fallbackSectionId,
+    sectionName:
+      response.section_name?.trim() ||
+      fallbackSectionName ||
+      "Your Section",
+    totalPoints: toFiniteNumber(response.total_points) ?? 0,
+    stage,
+    nextStage,
+    pointsToNextStage,
+    progressPercentage:
+      progressPercentage === undefined
+        ? undefined
+        : Math.min(100, Math.max(0, progressPercentage)),
+  };
+}
+
+function normalizeLeaderboardRow(
+  entry: ApiLeaderboardEntry,
+  index: number
+): LeaderboardRow {
+  const userId = normalizeIdentifier(
+    entry.user_id ?? entry.learner_id ?? entry.id
+  );
+  const username = entry.username?.trim() || null;
+  const rankPosition =
+    toFiniteNumber(entry.rank_position ?? entry.rank) ?? index + 1;
+
+  return {
+    key: userId ?? username?.toLowerCase() ?? `learner-${index}`,
+    userId,
+    username,
+    fullName:
+      entry.full_name?.trim() ||
+      entry.learner_name?.trim() ||
+      username ||
+      "Learner",
+    rankPosition: Math.max(1, Math.floor(rankPosition)),
+    learnerRank: normalizeRank(
+      entry.eco_rank ?? entry.current_rank ?? entry.learner_rank
+    ),
+    totalPoints:
+      toFiniteNumber(entry.total_points ?? entry.points) ?? 0,
+  };
+}
+
+function normalizeLeaderboardResponse(
+  response: LeaderboardApiResponse
+): LeaderboardData {
+  const objectResponse = Array.isArray(response) ? null : response;
+
+  const rawEntries = Array.isArray(response)
+    ? response
+    : response.top_10 ??
+      response.items ??
+      response.leaderboard ??
+      response.entries ??
+      [];
+
+  const entries = rawEntries.map(normalizeLeaderboardRow);
+
+  const myPosition =
+    objectResponse?.my_position != null
+      ? normalizeLeaderboardRow(objectResponse.my_position, -1)
+      : null;
+
+  return {
+    entries,
+    myPosition,
+    totalLearners:
+      toFiniteNumber(objectResponse?.total_learners) ?? null,
+    sectionName: objectResponse?.section_name?.trim() || null,
+  };
+}
+
+function normalizeStandingsResponse(
+  response: SectionStandingsResponse
+): SectionStanding[] {
+  const rawItems = Array.isArray(response)
+    ? response
+    : response.items ?? response.standings ?? response.sections ?? [];
+
+  return rawItems.flatMap((item, index) => {
+    const sectionId = toPositiveInteger(item.section_id);
+    if (sectionId === undefined) return [];
+
+    const position =
+      toFiniteNumber(item.rank_position ?? item.rank) ?? index + 1;
+
+    return [
+      {
+        rank: Math.max(1, Math.floor(position)),
+        sectionId,
+        sectionName: item.section_name?.trim() || `Section #${sectionId}`,
+        totalPoints:
+          toFiniteNumber(item.total_points ?? item.points) ?? 0,
+        gardenStage: normalizeGardenStage(item.garden_stage),
+      },
+    ];
+  });
+}
+
+function GardenTree({
+  left,
+  scale = 1,
+  variant = 0,
+}: {
+  left: number;
+  scale?: number;
+  variant?: number;
+}) {
+  const treeColors = [
+    { dark: "#065F46", mid: "#047857", light: "#10B981" },
+    { dark: "#064E3B", mid: "#059669", light: "#34D399" },
+    { dark: "#065F46", mid: "#15803D", light: "#22C55E" },
+  ][variant % 3];
 
   return (
-    <div className="relative h-56 sm:h-68 w-full overflow-hidden select-none">
-      <svg
-        viewBox="0 0 800 320"
-        preserveAspectRatio="xMidYMax slice"
-        className="h-full w-full"
+    <div
+      aria-hidden="true"
+      className="absolute z-2 h-40 w-24"
+      style={{
+        left: `${left}%`,
+        bottom: "19%",
+        transform: `translateX(-50%) scale(${scale})`,
+        transformOrigin: "bottom center",
+      }}
+    >
+      <div className="absolute bottom-0 left-1/2 h-24 w-4 -translate-x-1/2 rounded-t-full bg-linear-to-r from-amber-950 via-amber-800 to-amber-950" />
+      <div
+        className="absolute bottom-[48%] left-1/2 h-20 w-20 -translate-x-1/2 rounded-full shadow-inner"
+        style={{ backgroundColor: treeColors.dark }}
+      />
+      <div
+        className="absolute bottom-[57%] left-[4%] h-14 w-14 rounded-full"
+        style={{ backgroundColor: treeColors.mid }}
+      />
+      <div
+        className="absolute bottom-[54%] right-[2%] h-16 w-16 rounded-full"
+        style={{ backgroundColor: treeColors.mid }}
+      />
+      <div
+        className="absolute bottom-[67%] left-1/2 h-14 w-14 -translate-x-1/2 rounded-full"
+        style={{ backgroundColor: treeColors.light }}
+      />
+      <div className="absolute bottom-[55%] left-[30%] h-2 w-2 rounded-full bg-[#FFD700]" />
+      <div className="absolute bottom-[68%] right-[28%] h-2 w-2 rounded-full bg-[#FFD700]" />
+    </div>
+  );
+}
+
+function GardenPlant({
+  left,
+  height,
+  flowerColor,
+  scale = 1,
+}: {
+  left: number;
+  height: number;
+  flowerColor?: string;
+  scale?: number;
+}) {
+  return (
+    <div
+      aria-hidden="true"
+      className="absolute z-20 h-28 w-12 animate-sway-slow motion-reduce:animate-none"
+      style={{
+        left: `${left}%`,
+        bottom: "24%",
+        transform: `translateX(-50%) scale(${scale})`,
+        transformOrigin: "bottom center",
+      }}
+    >
+      <div
+        className="absolute bottom-0 left-1/2 w-1.5 -translate-x-1/2 rounded-full bg-emerald-800"
+        style={{ height: `${height}px` }}
+      />
+      <div
+        className="absolute left-1/2 h-3.5 w-7 rounded-full bg-lime-500"
+        style={{
+          bottom: `${height * 0.46}px`,
+          transform: "translateX(-100%) rotate(-30deg)",
+        }}
+      />
+      <div
+        className="absolute left-1/2 h-3.5 w-7 rounded-full bg-lime-400"
+        style={{
+          bottom: `${height * 0.64}px`,
+          transform: "translateX(0) rotate(30deg)",
+        }}
+      />
+
+      {flowerColor ? (
+        <div
+          className="absolute left-1/2 h-8 w-8"
+          style={{
+            bottom: `${height - 5}px`,
+            transform: "translateX(-50%)",
+          }}
+        >
+          <span
+            className="absolute left-0 top-2 h-4 w-4 rounded-full"
+            style={{ backgroundColor: flowerColor }}
+          />
+          <span
+            className="absolute right-0 top-2 h-4 w-4 rounded-full"
+            style={{ backgroundColor: flowerColor }}
+          />
+          <span
+            className="absolute left-2 top-0 h-4 w-4 rounded-full"
+            style={{ backgroundColor: flowerColor }}
+          />
+          <span
+            className="absolute bottom-0 left-2 h-4 w-4 rounded-full"
+            style={{ backgroundColor: flowerColor }}
+          />
+          <span className="absolute left-2.75 top-2.75 h-2.5 w-2.5 rounded-full bg-[#FFD700] shadow-sm" />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function GardenScene({
+  stage,
+  sectionName,
+  totalPoints,
+  isPreview,
+}: {
+  stage: GardenStage;
+  sectionName: string;
+  totalPoints: number;
+  isPreview: boolean;
+}) {
+  const palette = GARDEN_SCENE_PALETTE[stage];
+  const stageMeta = GARDEN_STAGE_CONFIG[stage];
+  const isSanctuary = stage === "Eco_Sanctuary";
+  const isBlooming =
+    stage === "Blooming_Garden" || stage === "Eco_Sanctuary";
+  const hasSeedlings =
+    stage !== "Barren_Plot";
+
+  const plants =
+    stage === "Barren_Plot"
+      ? [{ left: 49, height: 27, scale: 0.7 }]
+      : stage === "Seedling_Bed"
+        ? [
+            { left: 23, height: 47, scale: 0.8 },
+            { left: 36, height: 57, scale: 0.9 },
+            { left: 50, height: 63, scale: 1 },
+            { left: 64, height: 52, scale: 0.9 },
+            { left: 77, height: 45, scale: 0.8 },
+          ]
+        : [
+            {
+              left: 22,
+              height: 64,
+              scale: 0.85,
+              flowerColor: "#F43F5E",
+            },
+            {
+              left: 34,
+              height: 73,
+              scale: 0.95,
+              flowerColor: "#FB923C",
+            },
+            {
+              left: 46,
+              height: 84,
+              scale: 1,
+              flowerColor: "#FFD700",
+            },
+            {
+              left: 58,
+              height: 74,
+              scale: 0.95,
+              flowerColor: "#EC4899",
+            },
+            {
+              left: 70,
+              height: 62,
+              scale: 0.85,
+              flowerColor: "#A855F7",
+            },
+            {
+              left: 82,
+              height: 54,
+              scale: 0.75,
+              flowerColor: "#FB923C",
+            },
+          ];
+
+  return (
+    <div
+      className={`relative isolate h-85 overflow-hidden transition-colors duration-500 sm:h-95 lg:h-102.5 ${palette.sky}`}
+    >
+      {/* CSS-only garden scenery */}
+      <div
         aria-hidden="true"
+        className="pointer-events-none absolute inset-0 select-none"
       >
-        <defs>
-          <linearGradient id="sunGlow" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#FFD700" stopOpacity="0.95" />
-            <stop offset="100%" stopColor="#FB923C" stopOpacity="0.8" />
-          </linearGradient>
-          <linearGradient id="farHills" x1="0" y1="0" x2="0" y2="1">
-            <stop
-              offset="0%"
-              stopColor={
-                stage === "Barren_Plot"
-                  ? "#D6D3D1"
-                  : isSanctuary
-                  ? "#065F46"
-                  : "#86EFAC"
-              }
-            />
-            <stop
-              offset="100%"
-              stopColor={
-                stage === "Barren_Plot"
-                  ? "#A8A29E"
-                  : isSanctuary
-                  ? "#064E3B"
-                  : "#4ADE80"
-              }
-            />
-          </linearGradient>
-          <linearGradient id="midMeadow" x1="0" y1="0" x2="0" y2="1">
-            <stop
-              offset="0%"
-              stopColor={
-                stage === "Barren_Plot"
-                  ? "#B45309"
-                  : isBloomingOrAbove
-                  ? "#16A34A"
-                  : "#65A30D"
-              }
-            />
-            <stop
-              offset="100%"
-              stopColor={
-                stage === "Barren_Plot"
-                  ? "#78350F"
-                  : isBloomingOrAbove
-                  ? "#15803D"
-                  : "#4D7C0F"
-              }
-            />
-          </linearGradient>
-          <linearGradient id="richSoil" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#92400E" />
-            <stop offset="100%" stopColor="#451A03" />
-          </linearGradient>
-        </defs>
+        <div className="absolute inset-x-0 top-0 h-2/3 bg-linear-to-b from-white/15 to-transparent" />
 
-        {/* Sun / Sanctuary Golden Moon */}
-        <circle
-          cx="680"
-          cy="72"
-          r={isSanctuary ? "42" : "36"}
-          fill="url(#sunGlow)"
-        />
-        <circle
-          cx="680"
-          cy="72"
-          r="56"
-          fill="#FFD700"
-          opacity={isSanctuary ? "0.22" : "0.15"}
+        <div
+          className={`absolute right-[12%] top-[20%] h-14 w-14 rounded-full shadow-[0_0_50px_15px_rgba(255,215,0,0.25)] sm:h-16 sm:w-16 ${palette.sun}`}
         />
 
-        {/* Soft Drifting Clouds */}
-        <g opacity="0.85" fill="#FFFFFF">
-          <rect x="90" y="48" width="84" height="22" rx="11" />
-          <circle cx="115" cy="46" r="16" />
-          <circle cx="142" cy="42" r="20" />
-          <rect x="420" y="34" width="96" height="24" rx="12" opacity="0.7" />
-          <circle cx="450" cy="32" r="18" opacity="0.7" />
-          <circle cx="480" cy="30" r="21" opacity="0.7" />
-        </g>
+        <div className={`absolute left-[10%] top-[22%] h-4 w-20 rounded-full ${palette.cloud}`}>
+          <span className={`absolute -top-3 left-4 h-7 w-8 rounded-full ${palette.cloud}`} />
+          <span className={`absolute -top-4 left-9 h-9 w-10 rounded-full ${palette.cloud}`} />
+        </div>
+        <div className={`absolute left-[52%] top-[15%] h-3 w-16 rounded-full opacity-70 ${palette.cloud}`}>
+          <span className={`absolute -top-3 left-3 h-6 w-7 rounded-full ${palette.cloud}`} />
+          <span className={`absolute -top-4 left-7 h-8 w-9 rounded-full ${palette.cloud}`} />
+        </div>
 
-        {/* Far Background Hills */}
-        <path
-          d="M0,220 Q180,145 380,205 T800,185 L800,320 L0,320 Z"
-          fill="url(#farHills)"
-        />
+        <div className={`absolute bottom-[-1%] left-[-12%] h-[36%] w-[70%] rounded-[50%] opacity-80 ${palette.hills}`} />
+        <div className={`absolute bottom-[-5%] -right-[16%] h-[40%] w-[78%] rounded-[50%] opacity-90 ${palette.hills}`} />
 
-        {/* Stage 4: Eco-Sanctuary Background Canopy Trees & Eco-Pond */}
-        {isSanctuary && (
-          <g>
-            {/* Left Majestic Canopy Tree */}
-            <rect x="92" y="120" width="16" height="95" rx="6" fill="#78350F" />
-            <circle cx="100" cy="105" r="46" fill="#047857" />
-            <circle cx="75" cy="122" r="34" fill="#059669" />
-            <circle cx="125" cy="120" r="36" fill="#10B981" />
-            <circle cx="100" cy="82" r="30" fill="#34D399" />
-            {/* Golden Fruit / Orbs on Tree */}
-            <circle cx="85" cy="105" r="4.5" fill="#FFD700" />
-            <circle cx="118" cy="95" r="4.5" fill="#FFD700" />
-            <circle cx="104" cy="125" r="4.5" fill="#FFD700" />
+        {isSanctuary ? (
+          <>
+            <GardenTree left={10} scale={0.9} variant={0} />
+            <GardenTree left={30} scale={0.65} variant={1} />
+            <GardenTree left={72} scale={0.66} variant={2} />
+            <GardenTree left={91} scale={0.95} variant={1} />
+          </>
+        ) : null}
 
-            {/* Right Majestic Canopy Tree */}
-            <rect x="652" y="112" width="18" height="105" rx="6" fill="#78350F" />
-            <circle cx="661" cy="98" r="48" fill="#065F46" />
-            <circle cx="634" cy="116" r="36" fill="#047857" />
-            <circle cx="688" cy="114" r="36" fill="#10B981" />
-            <circle cx="661" cy="74" r="32" fill="#34D399" />
-            <circle cx="648" cy="92" r="4.5" fill="#FFD700" />
-            <circle cx="678" cy="106" r="4.5" fill="#FFD700" />
-          </g>
-        )}
+        <div className={`absolute -bottom-[22%] -left-[12%] z-[4] h-[50%] w-[124%] rounded-[50%] ${palette.meadow}`} />
+        <div className={`absolute -bottom-[42%] -left-[16%] z-[5] h-[58%] w-[132%] rounded-[50%] ${palette.foreground}`} />
 
-        {/* Midground Meadow Slope */}
-        <path
-          d="M0,235 Q260,190 520,230 T800,215 L800,320 L0,320 Z"
-          fill="url(#midMeadow)"
-        />
+        <div className="absolute bottom-[6%] left-[8%] right-[8%] z-[10] h-[31%]">
+          <div
+            className="absolute inset-0 bg-linear-to-b from-amber-700 via-amber-900 to-amber-950 shadow-lg"
+            style={{
+              clipPath: "polygon(5% 0, 95% 0, 100% 100%, 0 100%)",
+            }}
+          />
+          <div className="absolute left-[7%] right-[7%] top-[7%] h-[47%] rounded-[50%] border-t-4 border-amber-300/80 bg-linear-to-b from-[#92400E] via-[#78350F] to-[#451A03]" />
+          <div className="absolute left-[17%] right-[17%] top-[25%] h-px rounded-full bg-amber-950/50" />
+          <div className="absolute left-[28%] right-[28%] top-[38%] h-px rounded-full bg-amber-950/40" />
+          <div className="absolute left-[41%] top-[20%] h-2 w-2 rounded-full bg-amber-200/70" />
+          <div className="absolute right-[25%] top-[33%] h-1.5 w-1.5 rounded-full bg-amber-200/70" />
+        </div>
 
-        {/* Raised Wooden / Stone Campus Garden Planter Bed */}
-        <path
-          d="M110,255 Q400,235 690,255 L730,320 L70,320 Z"
-          fill="url(#richSoil)"
-        />
-        {/* Soil Furrows / Tilled Mounds */}
-        <ellipse cx="220" cy="278" rx="65" ry="12" fill="#78350F" />
-        <ellipse cx="400" cy="274" rx="75" ry="13" fill="#78350F" />
-        <ellipse cx="580" cy="278" rx="65" ry="12" fill="#78350F" />
+        {hasSeedlings
+          ? plants.map((plant) => (
+              <GardenPlant
+                key={plant.left}
+                left={plant.left}
+                height={plant.height}
+                scale={plant.scale}
+                flowerColor={"flowerColor" in plant ? plant.flowerColor : undefined}
+              />
+            ))
+          : null}
 
-        {/* Stage 1: Barren Plot — Dormant Seeds & Little Signpost */}
-        {stage === "Barren_Plot" && (
-          <g>
-            {/* Tiny Seeds & First Tiny Shoot */}
-            <circle cx="220" cy="274" r="5" fill="#FDE68A" />
-            <circle cx="580" cy="274" r="5" fill="#FDE68A" />
-            {/* Center First Tiny Sprout */}
-            <path
-              d="M400,274 L400,252"
-              stroke="#84CC16"
-              strokeWidth="4"
-              strokeLinecap="round"
-            />
-            <ellipse
-              cx="392"
-              cy="252"
-              rx="8"
-              ry="5"
-              transform="rotate(-20 392 252)"
-              fill="#84CC16"
-            />
-            <ellipse
-              cx="408"
-              cy="252"
-              rx="8"
-              ry="5"
-              transform="rotate(20 408 252)"
-              fill="#A3E635"
-            />
-            {/* Wooden Plot Marker */}
-            <rect x="275" y="232" width="5" height="36" fill="#78350F" />
-            <rect
-              x="252"
-              y="220"
-              width="52"
-              height="20"
-              rx="4"
-              fill="#FDE68A"
-              stroke="#92400E"
-              strokeWidth="2"
-            />
-          </g>
-        )}
+        {isBlooming ? (
+          <>
+            <div className="absolute left-[37%] top-[43%] h-1.5 w-1.5 animate-float-up rounded-full bg-[#FFD700] motion-reduce:animate-none" />
+            <div className="absolute left-[62%] top-[39%] h-2 w-2 animate-float-up rounded-full bg-amber-100 motion-reduce:animate-none" />
+            <div className="absolute left-[76%] top-[48%] h-1.5 w-1.5 animate-float-up rounded-full bg-[#FFD700] motion-reduce:animate-none" />
+          </>
+        ) : null}
 
-        {/* Stage 2+: Lush Green Seedlings Across All 3 Mounds */}
-        {isSeedlingOrAbove && (
-          <g className="animate-sway-slow" style={{ transformOrigin: "400px 280px" }}>
-            {[200, 240, 370, 405, 435, 560, 600].map((xPos, idx) => {
-              const stemHeight = idx % 2 === 0 ? 36 : 44;
-              return (
-                <g key={xPos} transform={`translate(${xPos}, 274)`}>
-                  <path
-                    d={`M0,0 Q-3,-${stemHeight / 2} 0,-${stemHeight}`}
-                    stroke="#65A30D"
-                    strokeWidth="4.5"
-                    fill="none"
-                    strokeLinecap="round"
-                  />
-                  <ellipse
-                    cx="-11"
-                    cy={-stemHeight + 6}
-                    rx="13"
-                    ry="7"
-                    transform={`rotate(-25 -11 ${-stemHeight + 6})`}
-                    fill="#84CC16"
-                  />
-                  <ellipse
-                    cx="11"
-                    cy={-stemHeight + 3}
-                    rx="13"
-                    ry="7"
-                    transform={`rotate(25 11 ${-stemHeight + 3})`}
-                    fill="#A3E635"
-                  />
-                </g>
-              );
-            })}
-          </g>
-        )}
+        {stage === "Barren_Plot" ? (
+          <div className="absolute bottom-[25%] left-[34%] z-[20]">
+            <div className="mx-auto h-8 w-1 rounded-full bg-amber-950" />
+            <div className="-mt-8 rounded-md border border-amber-900 bg-amber-200 px-2 py-1 text-[8px] font-black tracking-wider text-amber-950 shadow-sm">
+              GROW
+            </div>
+          </div>
+        ) : null}
 
-        {/* Stage 3+: Blooming Flowers & Pollinators */}
-        {isBloomingOrAbove && (
-          <g className="animate-sway-slow" style={{ transformOrigin: "400px 270px" }}>
-            {[
-              { x: 220, y: 215, petal: "#F43F5E", center: "#FFD700" },
-              { x: 340, y: 205, petal: "#FB923C", center: "#FEF08A" },
-              { x: 405, y: 196, petal: "#FFD700", center: "#78350F" },
-              { x: 465, y: 208, petal: "#EC4899", center: "#FFD700" },
-              { x: 580, y: 214, petal: "#A855F7", center: "#FFD700" },
-            ].map((flower, i) => (
-              <g key={i}>
-                <path
-                  d={`M${flower.x},274 Q${flower.x - 4},${flower.y + 25} ${
-                    flower.x
-                  },${flower.y}`}
-                  stroke="#15803D"
-                  strokeWidth="5"
-                  fill="none"
-                />
-                {/* Flower Petals */}
-                <circle cx={flower.x - 10} cy={flower.y} r="9" fill={flower.petal} />
-                <circle cx={flower.x + 10} cy={flower.y} r="9" fill={flower.petal} />
-                <circle cx={flower.x} cy={flower.y - 10} r="9" fill={flower.petal} />
-                <circle cx={flower.x} cy={flower.y + 10} r="9" fill={flower.petal} />
-                <circle cx={flower.x} cy={flower.y} r="8" fill={flower.center} />
-              </g>
-            ))}
+        {isSanctuary ? (
+          <>
+            <div className="absolute bottom-[28%] left-[14%] h-2 w-5 rotate-12 rounded-full bg-sky-200/70 shadow-sm" />
+            <div className="absolute bottom-[31%] right-[16%] h-2 w-6 -rotate-12 rounded-full bg-sky-200/70 shadow-sm" />
+            <div className="absolute left-[49%] top-[37%] h-2 w-2 rounded-full bg-[#FFD700] shadow-[0_0_15px_4px_rgba(255,215,0,0.5)]" />
+          </>
+        ) : null}
+      </div>
 
-            {/* Floating Butterflies / Sparkles */}
-            <g className="animate-float-up">
-              <circle cx="290" cy="155" r="4" fill="#FFD700" />
-              <circle cx="510" cy="145" r="4.5" fill="#FFD700" />
-              <circle cx="395" cy="130" r="3.5" fill="#FEF08A" />
-            </g>
-          </g>
-        )}
+      {/* Accessible garden identity and points overlay */}
+      <div className="relative z-[30] flex items-start justify-between gap-3 p-4 sm:p-6">
+        <div className="min-w-0">
+          <div className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-slate-950/70 px-3 py-1 text-[10px] font-extrabold uppercase tracking-wider text-[#FFD700] shadow-sm backdrop-blur-sm sm:text-[11px]">
+            <Sparkles className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">
+              Stage {stageMeta.step} of 4 · {stageMeta.title}
+            </span>
+            {isPreview ? (
+              <span className="ml-1 shrink-0 rounded bg-white/20 px-1.5 py-0.5 text-[9px] text-white">
+                Preview
+              </span>
+            ) : null}
+          </div>
 
-        {/* Stage 4: Sanctuary Crystal Fountain / Eco-Totem in Center */}
-        {isSanctuary && (
-          <g className="animate-float-up">
-            <circle cx="180" cy="140" r="3.5" fill="#FFD700" />
-            <circle cx="610" cy="135" r="4" fill="#FFD700" />
-            <circle cx="400" cy="95" r="5" fill="#FFD700" />
-          </g>
-        )}
-      </svg>
+          <h2
+            className={`mt-2 break-words text-xl font-black tracking-tight drop-shadow-sm sm:text-2xl ${palette.header}`}
+          >
+            {sectionName}
+          </h2>
+          <p className={`mt-0.5 max-w-md text-xs font-semibold sm:text-sm ${palette.subtitle}`}>
+            {stageMeta.subtitle}
+          </p>
+        </div>
+
+        <div className="shrink-0 rounded-xl bg-[#FFD700] px-3 py-2 text-right text-slate-950 shadow-md ring-2 ring-white/60 sm:rounded-2xl sm:px-4 sm:py-2.5">
+          <span className="block text-[9px] font-black uppercase tracking-wider text-slate-800 sm:text-[10px]">
+            Section Eco-Points
+          </span>
+          <span className="block text-lg font-black leading-tight text-[#000098] sm:text-2xl">
+            {totalPoints.toLocaleString()}
+            <span className="ml-1 text-xs">pts</span>
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function InlineError({
+  message,
+  onRetry,
+}: {
+  message: string;
+  onRetry: () => void;
+}) {
+  return (
+    <div
+      role="alert"
+      className="flex flex-col gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-rose-900 sm:flex-row sm:items-center sm:justify-between"
+    >
+      <div className="flex items-start gap-2.5">
+        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+        <p className="text-sm">{message}</p>
+      </div>
+      <button
+        type="button"
+        onClick={onRetry}
+        className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3 py-2 text-xs font-bold text-rose-800 transition hover:bg-rose-100"
+      >
+        <RefreshCw className="h-3.5 w-3.5" />
+        Try again
+      </button>
     </div>
   );
 }
 
 export default function LearnerVirtualGardenPage() {
   const { user } = useAuth();
-  const [garden, setGarden] = useState<SectionGardenState | null>(null);
-  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
-  const [standings, setStandings] = useState<SectionStandingItem[]>([]);
+
+  const authUser = user as unknown as AuthUserLike | null;
+  const authSectionId = toPositiveInteger(authUser?.section_id);
+  const authSectionName = authUser?.section_name?.trim() || null;
+  const authUserId = normalizeIdentifier(authUser?.user_id ?? authUser?.id);
+  const authUsername = authUser?.username?.trim().toLowerCase() || null;
+
+  const [garden, setGarden] = useState<GardenData | null>(null);
+  const [leaderboard, setLeaderboard] =
+    useState<LeaderboardData>(EMPTY_LEADERBOARD);
+  const [standings, setStandings] = useState<SectionStanding[]>([]);
+  const [sectionId, setSectionId] = useState<number | null>(authSectionId ?? null);
+  const [sectionName, setSectionName] = useState<string | null>(authSectionName);
+  const [apiIdentity, setApiIdentity] = useState<{
+    userId: string | null;
+    username: string | null;
+  }>({ userId: null, username: null });
+
   const [previewStage, setPreviewStage] = useState<GardenStage | null>(null);
   const [activeTab, setActiveTab] = useState<"CLASSMATES" | "SCHOOL">(
     "CLASSMATES"
   );
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isLoading, setIsLoading] = useState(true);
+  const [gardenError, setGardenError] = useState<string | null>(null);
+  const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
+  const [standingsError, setStandingsError] = useState<string | null>(null);
+  const [retryVersion, setRetryVersion] = useState(0);
 
   useEffect(() => {
-    async function loadGardenAndLeaderboards() {
-      try {
-        setIsLoading(true);
-        let sectionId = user?.section_id;
+    let isActive = true;
 
-        if (!sectionId) {
-          const prof = await apiFetch<EcoProfile>("/profiles/me");
-          sectionId = prof.section_id;
+    async function loadGardenAndLeaderboards() {
+      setIsLoading(true);
+      setGardenError(null);
+      setLeaderboardError(null);
+      setStandingsError(null);
+
+      try {
+        const [meResult, standingsResult] = await Promise.allSettled([
+          apiFetch<MeApiResponse>("/me"),
+          apiFetch<SectionStandingsResponse>("/sections/standings"),
+        ]);
+
+        const me =
+          meResult.status === "fulfilled" ? meResult.value : null;
+
+        if (me && isActive) {
+          setApiIdentity({
+            userId: normalizeIdentifier(me.user_id ?? me.id),
+            username: me.username?.trim().toLowerCase() || null,
+          });
         }
 
-        const standingsPromise = apiFetch<
-          SectionStandingItem[] | { items: SectionStandingItem[] }
-        >("/sections/standings").catch(() => []);
+        let resolvedSectionId =
+          authSectionId ?? toPositiveInteger(me?.section_id);
+        let resolvedSectionName =
+          me?.section_name?.trim() || authSectionName;
 
-        if (sectionId) {
-          const [gardenRes, lbRes, standingsRes] = await Promise.all([
-            apiFetch<SectionGardenState>(`/sections/${sectionId}/garden`),
-            apiFetch<LeaderboardEntry[] | { items: LeaderboardEntry[] }>(
-              `/sections/${sectionId}/leaderboard`
-            ),
-            standingsPromise,
+        if (resolvedSectionId === undefined) {
+          const profileResult = await Promise.allSettled([
+            apiFetch<ProfileSectionResponse>("/profiles/me"),
           ]);
 
-          setGarden(gardenRes);
-          setLeaderboard(Array.isArray(lbRes) ? lbRes : lbRes.items ?? []);
-          setStandings(
-            Array.isArray(standingsRes)
-              ? standingsRes
-              : standingsRes.items ?? []
-          );
+          if (
+            profileResult[0].status === "fulfilled" &&
+            profileResult[0].value
+          ) {
+            resolvedSectionId = toPositiveInteger(
+              profileResult[0].value.section_id
+            );
+            resolvedSectionName =
+              profileResult[0].value.section_name?.trim() ||
+              resolvedSectionName;
+          }
+        }
+
+        if (!isActive) return;
+
+        setSectionId(resolvedSectionId ?? null);
+        setSectionName(resolvedSectionName ?? null);
+
+        if (standingsResult.status === "fulfilled") {
+          setStandings(normalizeStandingsResponse(standingsResult.value));
         } else {
-          const standingsRes = await standingsPromise;
-          setStandings(
-            Array.isArray(standingsRes)
-              ? standingsRes
-              : standingsRes.items ?? []
+          setStandings([]);
+          setStandingsError(
+            getApiErrorMessage(
+              standingsResult.reason,
+              "School standings could not be loaded."
+            )
           );
         }
-      } catch (err) {
-        if (err instanceof ApiError) toast.error(err.detail);
+
+        if (resolvedSectionId === undefined) {
+          setGarden(null);
+          setLeaderboard(EMPTY_LEADERBOARD);
+          setGardenError(null);
+          setLeaderboardError(null);
+          return;
+        }
+
+        const [gardenResult, leaderboardResult] = await Promise.allSettled([
+          apiFetch<GardenApiResponse>(
+            `/sections/${resolvedSectionId}/garden`
+          ),
+          apiFetch<LeaderboardApiResponse>(
+            `/sections/${resolvedSectionId}/leaderboard`
+          ),
+        ]);
+
+        if (!isActive) return;
+
+        if (gardenResult.status === "fulfilled") {
+          const normalizedGarden = normalizeGardenResponse(
+            gardenResult.value,
+            resolvedSectionId,
+            resolvedSectionName
+          );
+          setGarden(normalizedGarden);
+          setSectionName(normalizedGarden.sectionName);
+        } else {
+          setGarden(null);
+          setGardenError(
+            getApiErrorMessage(
+              gardenResult.reason,
+              "Your section garden could not be loaded."
+            )
+          );
+        }
+
+        if (leaderboardResult.status === "fulfilled") {
+          const normalizedLeaderboard = normalizeLeaderboardResponse(
+            leaderboardResult.value
+          );
+          setLeaderboard(normalizedLeaderboard);
+
+          if (normalizedLeaderboard.sectionName) {
+            setSectionName(
+              resolvedSectionName || normalizedLeaderboard.sectionName
+            );
+          }
+        } else {
+          setLeaderboard(EMPTY_LEADERBOARD);
+          setLeaderboardError(
+            getApiErrorMessage(
+              leaderboardResult.reason,
+              "The section leaderboard could not be loaded."
+            )
+          );
+        }
+      } catch (error) {
+        if (!isActive) return;
+
+        setGardenError(
+          getApiErrorMessage(error, "The garden could not be loaded.")
+        );
+        setLeaderboardError(
+          getApiErrorMessage(error, "The leaderboard could not be loaded.")
+        );
       } finally {
-        setIsLoading(false);
+        if (isActive) {
+          setIsLoading(false);
+        }
       }
     }
 
-    loadGardenAndLeaderboards();
-  }, [user?.section_id]);
+    void loadGardenAndLeaderboards();
 
-  const actualStage: GardenStage = useMemo(
-    () => normalizeGardenStage(garden?.garden_stage),
-    [garden?.garden_stage]
-  );
+    return () => {
+      isActive = false;
+    };
+  }, [authSectionId, authSectionName, retryVersion]);
 
+  const actualStage: GardenStage = garden?.stage ?? "Barren_Plot";
   const displayedStage: GardenStage = previewStage ?? actualStage;
-  const stageMeta = GARDEN_STAGE_CONFIG[displayedStage];
+  const sectionPoints = garden?.totalPoints ?? 0;
+  const displayedSectionName =
+    garden?.sectionName || sectionName || "Section Virtual Garden";
   const actualStageMeta = GARDEN_STAGE_CONFIG[actualStage];
-  const sectionPoints = garden?.total_points ?? 0;
 
   const progressStats = useMemo(() => {
-    const nextThreshold =
-      garden?.points_to_next_stage ?? actualStageMeta.nextPoints;
-    if (!nextThreshold) {
+    const stageIndex = GARDEN_STAGES_ORDER.indexOf(actualStage);
+    const nextStage =
+      garden?.nextStage ??
+      (stageIndex >= 0
+        ? GARDEN_STAGES_ORDER[stageIndex + 1] ?? null
+        : null);
+
+    if (!nextStage) {
       return {
         percent: 100,
         remaining: 0,
-        nextThreshold: null,
+        nextStage: null,
       };
     }
 
-    const minPts = actualStageMeta.minPoints;
-    const span = Math.max(1, nextThreshold - minPts);
-    const earnedInStage = Math.max(0, sectionPoints - minPts);
-    const percent = Math.min(
-      100,
-      Math.max(6, Math.round((earnedInStage / span) * 100))
-    );
-    const remaining =
-      garden?.points_to_next_stage ?? Math.max(0, nextThreshold - sectionPoints);
+    const nextThreshold = actualStageMeta.nextPoints;
+    const fallbackRemaining =
+      nextThreshold === null
+        ? 0
+        : Math.max(0, nextThreshold - sectionPoints);
+
+    const fallbackProgress =
+      nextThreshold === null || nextThreshold <= actualStageMeta.minPoints
+        ? 0
+        : Math.min(
+            100,
+            Math.max(
+              0,
+              Math.round(
+                ((sectionPoints - actualStageMeta.minPoints) /
+                  (nextThreshold - actualStageMeta.minPoints)) *
+                  100
+              )
+            )
+          );
+
+    const apiProgress = garden?.progressPercentage;
+    const percent =
+      apiProgress !== undefined
+        ? Math.min(100, Math.max(0, Math.round(apiProgress)))
+        : fallbackProgress;
 
     return {
       percent,
-      remaining,
-      nextThreshold,
+      remaining: garden?.pointsToNextStage ?? fallbackRemaining,
+      nextStage,
     };
-  }, [garden, actualStageMeta, sectionPoints]);
+  }, [actualStage, actualStageMeta, garden, sectionPoints]);
+
+  const currentUserId = apiIdentity.userId ?? authUserId;
+  const currentUsername = apiIdentity.username ?? authUsername;
+  const myPositionId = leaderboard.myPosition?.userId;
+  const myPositionUsername = leaderboard.myPosition?.username?.toLowerCase() ?? null;
+
+  function isCurrentLearner(entry: LeaderboardRow): boolean {
+    const rowId = normalizeIdentifier(entry.userId);
+    const rowUsername = entry.username?.trim().toLowerCase() ?? null;
+
+    const ids = [myPositionId, currentUserId]
+      .map(normalizeIdentifier)
+      .filter((value): value is string => value !== null);
+
+    const usernames = [myPositionUsername, currentUsername].filter(
+      (value): value is string => value !== null
+    );
+
+    return (
+      (rowId !== null && ids.includes(rowId)) ||
+      (rowUsername !== null && usernames.includes(rowUsername))
+    );
+  }
+
+  const retryLoad = () => setRetryVersion((version) => version + 1);
 
   if (isLoading) {
     return (
-      <div className="w-full space-y-5 pb-6">
-        <div className="h-80 rounded-3xl bg-emerald-900/10 animate-pulse" />
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="h-72 rounded-2xl bg-slate-200/70 animate-pulse" />
-          <div className="h-72 rounded-2xl bg-slate-200/70 animate-pulse" />
+      <div className="w-full space-y-5 pb-6" aria-busy="true">
+        <div className="h-14 w-64 animate-pulse rounded-xl bg-slate-200/70" />
+        <div className="h-[340px] animate-pulse rounded-3xl bg-emerald-900/10 sm:h-[380px]" />
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <div className="h-72 animate-pulse rounded-2xl bg-slate-200/70" />
+          <div className="h-72 animate-pulse rounded-2xl bg-slate-200/70" />
         </div>
       </div>
     );
@@ -486,75 +1052,47 @@ export default function LearnerVirtualGardenPage() {
 
   return (
     <div className="w-full space-y-6 pb-8">
-      {/* =====================================================================
-          HIGH-FIDELITY VIRTUAL GARDEN SANCTUARY SHOWCASE
-      ===================================================================== */}
+      <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <p className="text-xs font-extrabold uppercase tracking-[0.16em] text-emerald-700">
+            Grow together
+          </p>
+          <h1 className="mt-1 text-2xl font-bold text-[#000098]">
+            Virtual Garden
+          </h1>
+          <p className="mt-1 text-sm text-slate-600">
+            See your section&apos;s garden evolve as your community earns Eco-Points.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={retryLoad}
+          className="inline-flex min-h-10 items-center justify-center gap-2 self-start rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-[#000098] shadow-sm transition hover:bg-slate-50 sm:self-auto"
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+          Refresh
+        </button>
+      </header>
+
+      {/* CSS-only Virtual Garden */}
       {garden ? (
         <section
           aria-label="Section Virtual Garden"
-          className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-md"
+          className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm"
         >
-          {/* Visual Sky + Animated Biome Scene */}
-          <div
-            className={`relative bg-linear-to-b ${stageMeta.skyGradient} transition-colors duration-500`}
-          >
-            {/* Top Overlay HUD: Section Identity + Gold Total Points */}
-            <div className="relative z-10 flex flex-wrap items-start justify-between gap-3 p-4 sm:p-6">
-              <div>
-                <div className="inline-flex items-center gap-1.5 rounded-full bg-slate-950/65 px-3 py-1 text-[11px] font-extrabold uppercase tracking-wider text-[#FFD700] backdrop-blur-xs">
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span>
-                    Stage {stageMeta.step} of 4 • {stageMeta.title}
-                  </span>
-                  {previewStage && previewStage !== actualStage && (
-                    <span className="ml-1 rounded bg-white/20 px-1.5 py-0.2 text-[9px] text-white">
-                      Preview
-                    </span>
-                  )}
-                </div>
+          <GardenScene
+            stage={displayedStage}
+            sectionName={displayedSectionName}
+            totalPoints={sectionPoints}
+            isPreview={previewStage !== null && previewStage !== actualStage}
+          />
 
-                <h1
-                  className={`mt-1.5 text-xl sm:text-2xl font-black tracking-tight ${
-                    displayedStage === "Eco_Sanctuary"
-                      ? "text-white drop-shadow-xs"
-                      : "text-slate-950"
-                  }`}
-                >
-                  {garden.section_name || "Section Virtual Garden"}
-                </h1>
-                <p
-                  className={`text-xs sm:text-sm font-semibold max-w-md ${
-                    displayedStage === "Eco_Sanctuary"
-                      ? "text-emerald-100"
-                      : "text-slate-700"
-                  }`}
-                >
-                  {stageMeta.subtitle}
-                </p>
-              </div>
-
-              {/* 10% Gold Accent: Section Total Points Badge */}
-              <div className="rounded-2xl bg-[#FFD700] px-4 py-2.5 text-right text-slate-950 shadow-md ring-2 ring-white/50">
-                <span className="block text-[10px] font-black uppercase tracking-wider text-slate-800">
-                  Section Eco-Points
-                </span>
-                <span className="text-xl sm:text-2xl font-black leading-none tracking-tight text-[#000098]">
-                  {sectionPoints.toLocaleString()} pts
-                </span>
-              </div>
-            </div>
-
-            {/* Layered SVG Garden Scene */}
-            <HighFidelityGardenScene stage={displayedStage} />
-          </div>
-
-          {/* Bottom Garden Control Bar: Evolution Progress + Stage Switcher */}
           <div className="border-t border-slate-200 bg-white p-4 sm:p-5">
-            {/* Progress Bar to Next Evolution */}
             <div className="mb-4">
-              <div className="flex items-center justify-between text-xs font-bold mb-1.5">
-                <span className="text-slate-700 flex items-center gap-1.5">
-                  <Sprout className="h-4 w-4 text-emerald-600" />
+              <div className="flex flex-col gap-1.5 text-xs font-bold sm:flex-row sm:items-center sm:justify-between">
+                <span className="flex items-center gap-1.5 text-slate-700">
+                  <Sprout className="h-4 w-4 shrink-0 text-emerald-600" />
                   <span>
                     Current Stage:{" "}
                     <strong className="text-[#000098]">
@@ -562,19 +1100,24 @@ export default function LearnerVirtualGardenPage() {
                     </strong>
                   </span>
                 </span>
-                <span className="text-emerald-700 font-extrabold">
-                  {progressStats.nextThreshold
-                    ? `${progressStats.remaining.toLocaleString()} pts to next stage`
+
+                <span className="font-extrabold text-emerald-700">
+                  {progressStats.nextStage
+                    ? `${progressStats.remaining.toLocaleString()} pts to ${
+                        GARDEN_STAGE_CONFIG[progressStats.nextStage].title
+                      }`
                     : "Max Evolution Reached! 🌟"}
                 </span>
               </div>
 
               <div
                 role="progressbar"
+                aria-label="Progress to next garden stage"
                 aria-valuenow={progressStats.percent}
                 aria-valuemin={0}
                 aria-valuemax={100}
-                className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100"
+                aria-valuetext={`${progressStats.percent}% complete`}
+                className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-slate-100"
               >
                 <div
                   className="h-full rounded-full bg-linear-to-r from-[#000098] via-emerald-500 to-[#FFD700] transition-all duration-500"
@@ -583,43 +1126,56 @@ export default function LearnerVirtualGardenPage() {
               </div>
             </div>
 
-            {/* Interactive 4-Stage Evolution Stepper (Tap to Preview Any Stage) */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               {GARDEN_STAGES_ORDER.map((stageKey) => {
-                const cfg = GARDEN_STAGE_CONFIG[stageKey];
-                const isCurrentActual = stageKey === actualStage;
+                const config = GARDEN_STAGE_CONFIG[stageKey];
+                const isCurrentStage = stageKey === actualStage;
                 const isSelected = stageKey === displayedStage;
-                const isUnlocked = cfg.step <= actualStageMeta.step;
+                const isUnlocked =
+                  config.step <= actualStageMeta.step;
 
                 return (
                   <button
                     key={stageKey}
                     type="button"
+                    aria-pressed={isSelected}
+                    aria-label={
+                      isUnlocked
+                        ? `Preview ${config.title} garden`
+                        : `Preview locked future stage ${config.title}`
+                    }
+                    title={
+                      isUnlocked
+                        ? `Preview ${config.title}`
+                        : "Future stage preview"
+                    }
                     onClick={() =>
                       setPreviewStage(
                         stageKey === actualStage ? null : stageKey
                       )
                     }
-                    className={`flex items-center justify-between rounded-xl border px-3 py-2 text-left transition-all ${
+                    className={`flex min-h-14 items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition ${
                       isSelected
-                        ? "border-[#000098] bg-[#000098] text-white shadow-xs"
-                        : isCurrentActual
-                        ? "border-emerald-300 bg-emerald-50/70 text-slate-900"
-                        : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                        ? "border-[#000098] bg-[#000098] text-white shadow-sm"
+                        : isCurrentStage
+                          ? "border-emerald-300 bg-emerald-50 text-slate-900"
+                          : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
                     }`}
                   >
-                    <div className="min-w-0">
-                      <p
-                        className={`text-[10px] font-extrabold uppercase tracking-wider ${
+                    <span className="min-w-0">
+                      <span
+                        className={`block text-[9px] font-extrabold uppercase tracking-wider ${
                           isSelected ? "text-[#FFD700]" : "text-slate-400"
                         }`}
                       >
-                        Stage {cfg.step}
-                      </p>
-                      <p className="truncate text-xs font-bold">{cfg.title}</p>
-                    </div>
+                        Stage {config.step}
+                      </span>
+                      <span className="block truncate text-xs font-bold">
+                        {config.title}
+                      </span>
+                    </span>
 
-                    {isCurrentActual ? (
+                    {isCurrentStage ? (
                       <CheckCircle2
                         className={`h-4 w-4 shrink-0 ${
                           isSelected ? "text-[#FFD700]" : "text-emerald-600"
@@ -644,28 +1200,36 @@ export default function LearnerVirtualGardenPage() {
             </div>
           </div>
         </section>
+      ) : sectionId ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+          <InlineError
+            message={
+              gardenError || "Your section garden could not be loaded."
+            }
+            onRetry={retryLoad}
+          />
+        </div>
       ) : (
-        <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-xs">
-          <Flower2 className="mx-auto h-10 w-10 text-emerald-600" />
-          <p className="mt-2 text-base font-bold text-slate-900">
-            Section Garden Unavailable
-          </p>
-          <p className="text-xs text-slate-500">
-            Your account is not yet assigned to a class section.
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-center">
+          <Flower2 className="mx-auto h-9 w-9 text-emerald-700" />
+          <h2 className="mt-2 text-base font-bold text-slate-900">
+            No section assigned
+          </h2>
+          <p className="mt-1 text-sm text-slate-600">
+            Your account needs to be assigned to a section before you can view its garden.
           </p>
         </div>
       )}
 
-      {/* =====================================================================
-          MOBILE SEGMENTED CONTROL (Hidden on Desktop where both show side-by-side)
-      ===================================================================== */}
+      {/* Mobile leaderboard tabs */}
       <div className="grid grid-cols-2 rounded-2xl bg-slate-200/80 p-1 lg:hidden">
         <button
           type="button"
+          aria-pressed={activeTab === "CLASSMATES"}
           onClick={() => setActiveTab("CLASSMATES")}
-          className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-extrabold transition ${
+          className={`flex min-h-11 items-center justify-center gap-2 rounded-xl px-2 text-xs font-extrabold transition ${
             activeTab === "CLASSMATES"
-              ? "bg-[#000098] text-white shadow-xs"
+              ? "bg-[#000098] text-white shadow-sm"
               : "text-slate-700 hover:text-slate-900"
           }`}
         >
@@ -675,10 +1239,11 @@ export default function LearnerVirtualGardenPage() {
 
         <button
           type="button"
+          aria-pressed={activeTab === "SCHOOL"}
           onClick={() => setActiveTab("SCHOOL")}
-          className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-extrabold transition ${
+          className={`flex min-h-11 items-center justify-center gap-2 rounded-xl px-2 text-xs font-extrabold transition ${
             activeTab === "SCHOOL"
-              ? "bg-[#000098] text-white shadow-xs"
+              ? "bg-[#000098] text-white shadow-sm"
               : "text-slate-700 hover:text-slate-900"
           }`}
         >
@@ -687,172 +1252,227 @@ export default function LearnerVirtualGardenPage() {
         </button>
       </div>
 
-      {/* =====================================================================
-          LEADERBOARDS GRID (1 Tab on Mobile • 2 Columns Side-by-Side on Desktop)
-      ===================================================================== */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-        {/* COLUMN 1: Top 10 Learners in Section */}
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+        {/* Section Top 10 */}
         <section
-          className={`overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs ${
+          className={`overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm ${
             activeTab === "CLASSMATES" ? "block" : "hidden lg:block"
           }`}
         >
-          <div className="bg-[#000098] px-5 py-3.5 text-white flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Trophy className="h-4 w-4 text-[#FFD700]" />
-              <h2 className="text-xs sm:text-sm font-extrabold uppercase tracking-wider">
-                Section Top 10 Eco-Stewards
-              </h2>
+          <div className="flex items-center justify-between gap-3 bg-[#000098] px-4 py-4 text-white sm:px-5">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/10">
+                <Trophy className="h-4 w-4 text-[#FFD700]" />
+              </span>
+              <div className="min-w-0">
+                <h2 className="truncate text-xs font-extrabold uppercase tracking-wider sm:text-sm">
+                  Section Top 10 Eco-Stewards
+                </h2>
+                <p className="mt-0.5 truncate text-[11px] text-blue-100">
+                  {garden?.sectionName || sectionName || "Your section"}
+                </p>
+              </div>
             </div>
-            <span className="text-xs font-bold text-[#FFD700]">
-              {garden?.section_name}
+
+            <span className="shrink-0 rounded-full bg-white/10 px-2.5 py-1 text-[10px] font-bold text-[#FFD700]">
+              {leaderboard.totalLearners ??
+                leaderboard.entries.length}{" "}
+              learners
             </span>
           </div>
 
-          {leaderboard.length === 0 ? (
-            <p className="py-12 text-center text-xs text-slate-500">
-              No verified points recorded in this section yet.
-            </p>
+          {leaderboardError ? (
+            <div className="p-4">
+              <InlineError
+                message={leaderboardError}
+                onRetry={retryLoad}
+              />
+            </div>
+          ) : leaderboard.entries.length === 0 ? (
+            <div className="px-5 py-12 text-center">
+              <Trophy className="mx-auto h-8 w-8 text-slate-300" />
+              <p className="mt-2 text-sm font-bold text-slate-800">
+                No leaderboard entries yet
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                Verified section points will appear here.
+              </p>
+            </div>
           ) : (
-            <div className="divide-y divide-slate-100">
-              {leaderboard.slice(0, 10).map((entry, idx) => {
-                const rawEntry = entry as LeaderboardEntry & {
-                  rank?: LearnerRank;
-                  points?: number;
-                };
-                const rankPos = entry.rank_position ?? idx + 1;
-                const rankKey: LearnerRank =
-                  entry.learner_rank ?? rawEntry.rank ?? "Eco_Seed";
-                const rankMeta =
-                  LEARNER_RANK_META[rankKey] ?? LEARNER_RANK_META.Eco_Seed;
-                const learnerPts = entry.total_points ?? rawEntry.points ?? 0;
-                const isCurrentUser = user?.id === entry.learner_id;
-
-                return (
-                  <div
-                    key={entry.learner_id ?? idx}
-                    className={`flex items-center justify-between px-4 sm:px-5 py-3.5 transition-colors ${
-                      isCurrentUser
-                        ? "bg-[#000098]/5"
-                        : "hover:bg-slate-50"
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div
-                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-black ${
-                          rankPos === 1
-                            ? "bg-[#FFD700] text-slate-950 shadow-xs"
-                            : rankPos === 2
-                            ? "bg-slate-200 text-slate-800"
-                            : rankPos === 3
-                            ? "bg-amber-200 text-amber-950"
-                            : "bg-slate-100 text-slate-600"
-                        }`}
-                      >
-                        {rankPos === 1 ? (
-                          <Crown className="h-4 w-4 text-[#000098]" />
-                        ) : (
-                          `#${rankPos}`
-                        )}
-                      </div>
-
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <p className="truncate text-sm font-bold text-slate-900">
-                            {entry.full_name}
-                          </p>
-                          {isCurrentUser && (
-                            <span className="rounded bg-[#000098] px-1.5 py-0.5 text-[10px] font-bold text-white">
-                              You
-                            </span>
-                          )}
-                        </div>
-                        <span
-                          className={`mt-0.5 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${rankMeta.badgeClass}`}
-                        >
-                          <Award className="h-2.5 w-2.5" />
-                          {rankMeta.label}
-                        </span>
-                      </div>
+            <>
+              {leaderboard.myPosition ? (
+                <div className="border-b border-emerald-100 bg-emerald-50/80 px-4 py-3 sm:px-5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <Award className="h-4 w-4 shrink-0 text-emerald-700" />
+                      <span className="text-xs font-bold text-emerald-900">
+                        Your section position
+                      </span>
                     </div>
-
-                    <span className="shrink-0 rounded-full bg-[#FFD700] px-3 py-1 text-xs font-black text-slate-950">
-                      {learnerPts.toLocaleString()} pts
+                    <span className="rounded-full bg-[#FFD700] px-2.5 py-1 text-xs font-black text-[#000098]">
+                      #{leaderboard.myPosition.rankPosition}
                     </span>
                   </div>
-                );
-              })}
-            </div>
+                </div>
+              ) : null}
+
+              <div className="divide-y divide-slate-100">
+                {leaderboard.entries.slice(0, 10).map((entry) => {
+                  const rankMeta =
+                    LEARNER_RANK_META[entry.learnerRank] ??
+                    LEARNER_RANK_META.Eco_Seed;
+                  const isCurrentUser = isCurrentLearner(entry);
+
+                  return (
+                    <div
+                      key={entry.key}
+                      className={`flex items-center justify-between gap-3 px-4 py-3.5 transition-colors sm:px-5 ${
+                        isCurrentUser
+                          ? "bg-[#000098]/5"
+                          : "hover:bg-slate-50"
+                      }`}
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <span
+                          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-black ${
+                            entry.rankPosition === 1
+                              ? "bg-[#FFD700] text-[#000098] shadow-sm"
+                              : entry.rankPosition === 2
+                                ? "bg-slate-200 text-slate-800"
+                                : entry.rankPosition === 3
+                                  ? "bg-amber-200 text-amber-950"
+                                  : "bg-slate-100 text-slate-600"
+                          }`}
+                        >
+                          {entry.rankPosition === 1 ? (
+                            <Crown className="h-4 w-4" />
+                          ) : (
+                            `#${entry.rankPosition}`
+                          )}
+                        </span>
+
+                        <div className="min-w-0">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <p className="truncate text-sm font-bold text-slate-900">
+                              {entry.fullName}
+                            </p>
+                            {isCurrentUser ? (
+                              <span className="shrink-0 rounded bg-[#000098] px-1.5 py-0.5 text-[9px] font-bold text-white">
+                                You
+                              </span>
+                            ) : null}
+                          </div>
+                          <span
+                            className={`mt-1 inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${rankMeta.badgeClass}`}
+                          >
+                            <Award className="h-2.5 w-2.5 shrink-0" />
+                            <span className="truncate">{rankMeta.label}</span>
+                          </span>
+                        </div>
+                      </div>
+
+                      <span className="shrink-0 rounded-full bg-[#FFD700] px-2.5 py-1 text-[11px] font-black text-slate-950 sm:px-3 sm:text-xs">
+                        {entry.totalPoints.toLocaleString()} pts
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
           )}
         </section>
 
-        {/* COLUMN 2: School-Wide Section Standings */}
+        {/* School-wide section standings */}
         <section
-          className={`overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs ${
+          className={`overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm ${
             activeTab === "SCHOOL" ? "block" : "hidden lg:block"
           }`}
         >
-          <div className="bg-[#000098] px-5 py-3.5 text-white flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Users className="h-4 w-4 text-[#FFD700]" />
-              <h2 className="text-xs sm:text-sm font-extrabold uppercase tracking-wider">
-                School-Wide Section Standings
-              </h2>
+          <div className="flex items-center justify-between gap-3 bg-[#000098] px-4 py-4 text-white sm:px-5">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/10">
+                <Users className="h-4 w-4 text-[#FFD700]" />
+              </span>
+              <div className="min-w-0">
+                <h2 className="truncate text-xs font-extrabold uppercase tracking-wider sm:text-sm">
+                  School-Wide Section Standings
+                </h2>
+                <p className="mt-0.5 text-[11px] text-blue-100">
+                  All sections
+                </p>
+              </div>
             </div>
-            <span className="text-xs font-bold text-white/80">
-              All Sections
+            <span className="shrink-0 rounded-full bg-white/10 px-2.5 py-1 text-[10px] font-bold text-[#FFD700]">
+              {standings.length} sections
             </span>
           </div>
 
-          {standings.length === 0 ? (
-            <p className="py-12 text-center text-xs text-slate-500">
-              No school standings available yet.
-            </p>
+          {standingsError ? (
+            <div className="p-4">
+              <InlineError message={standingsError} onRetry={retryLoad} />
+            </div>
+          ) : standings.length === 0 ? (
+            <div className="px-5 py-12 text-center">
+              <Users className="mx-auto h-8 w-8 text-slate-300" />
+              <p className="mt-2 text-sm font-bold text-slate-800">
+                No school standings available yet
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                Section rankings will appear here when points are recorded.
+              </p>
+            </div>
           ) : (
             <div className="divide-y divide-slate-100">
-              {standings.map((sec, idx) => {
-                const pos = sec.rank ?? idx + 1;
-                const secStage = normalizeGardenStage(sec.garden_stage);
-                const secStageTitle = GARDEN_STAGE_CONFIG[secStage].title;
-                const isMySection = garden?.section_id === sec.section_id;
+              {standings.map((standing) => {
+                const stageTitle =
+                  GARDEN_STAGE_CONFIG[standing.gardenStage].title;
+                const isMySection =
+                  (garden?.sectionId ?? sectionId) === standing.sectionId;
 
                 return (
                   <div
-                    key={sec.section_id}
-                    className={`flex items-center justify-between px-4 sm:px-5 py-3.5 transition-colors ${
-                      isMySection ? "bg-emerald-50/60" : "hover:bg-slate-50"
+                    key={standing.sectionId}
+                    className={`flex items-center justify-between gap-3 px-4 py-3.5 transition-colors sm:px-5 ${
+                      isMySection
+                        ? "bg-emerald-50/70"
+                        : "hover:bg-slate-50"
                     }`}
                   >
-                    <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex min-w-0 items-center gap-3">
                       <span
-                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-black ${
-                          pos === 1
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-black ${
+                          standing.rank === 1
                             ? "bg-[#FFD700] text-[#000098]"
                             : "bg-slate-100 text-[#000098]"
                         }`}
                       >
-                        #{pos}
+                        {standing.rank === 1 ? (
+                          <Crown className="h-4 w-4" />
+                        ) : (
+                          `#${standing.rank}`
+                        )}
                       </span>
+
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex min-w-0 items-center gap-1.5">
                           <p className="truncate text-sm font-bold text-slate-900">
-                            {sec.section_name}
+                            {standing.sectionName}
                           </p>
-                          {isMySection && (
-                            <span className="rounded bg-emerald-700 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                          {isMySection ? (
+                            <span className="shrink-0 rounded bg-emerald-700 px-1.5 py-0.5 text-[9px] font-bold text-white">
                               Your Section
                             </span>
-                          )}
+                          ) : null}
                         </div>
-                        <p className="text-xs font-semibold text-emerald-700 flex items-center gap-1 mt-0.5">
+                        <p className="mt-0.5 flex items-center gap-1 text-xs font-semibold text-emerald-700">
                           <Sprout className="h-3 w-3" />
-                          <span>{secStageTitle}</span>
+                          {stageTitle}
                         </p>
                       </div>
                     </div>
 
-                    <span className="shrink-0 rounded-full bg-[#FFD700] px-3 py-1 text-xs font-black text-slate-950">
-                      {(sec.total_points ?? 0).toLocaleString()} pts
+                    <span className="shrink-0 rounded-full bg-[#FFD700] px-2.5 py-1 text-[11px] font-black text-slate-950 sm:px-3 sm:text-xs">
+                      {standing.totalPoints.toLocaleString()} pts
                     </span>
                   </div>
                 );
