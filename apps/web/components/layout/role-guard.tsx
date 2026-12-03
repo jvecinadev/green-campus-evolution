@@ -14,12 +14,12 @@ export function RoleGuard({ children }: { children: React.ReactNode }) {
     if (isLoading) return;
 
     if (!user) {
-      router.replace("/login");
+      router.replace("/auth/login");
       return;
     }
 
     if (user.must_change_password && pathname !== "/change-password") {
-      router.replace("/change-password");
+      router.replace("/auth/change-password");
       return;
     }
 
