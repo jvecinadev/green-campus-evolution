@@ -1,131 +1,131 @@
-# Green Campus Evolution: Setup Guide
+# Green Campus Evolution
 
-Run the project from scratch on a new Windows laptop, with minimal internet use. All commands are for **PowerShell**.
-
-Two methods are covered:
-
-| | Method A: No Docker (recommended) | Method B: Docker |
-|---|---|---|
-| Installs | Node.js, Python, PostgreSQL | Node.js, Docker Desktop |
-| Internet needed at school | None (after preparation) | None (after preparation) |
-| Admin rights / virtualization | Admin to install only | Admin, WSL2 and BIOS virtualization |
-| Download size | About 450 MB | About 1.5 GB or more |
-| Risk on a school laptop | Low | High (virtualization is often blocked) |
-
-**Use Method A unless you have a specific reason to use Docker.**
+## Installation and Setup Guide
 
 ---
 
-## 1. Software Needed
+## 1. Introduction
 
-### Method A (No Docker)
+This document describes how to install and run the Green Campus Evolution system on a new Windows computer. It covers two deployment methods and includes a preparation procedure that allows installation without an internet connection.
 
-| Software | Version | Notes |
+### 1.1 System Components
+
+| Component | Technology | Default Address |
 |---|---|---|
-| Windows | 10 or 11, 64-bit | Assumed throughout this guide |
-| Node.js | **22 LTS** (`.msi`, Windows x64) | Next.js 16 needs Node 20.9 or newer. Includes `npm`. |
-| Python | **3.11.x** (64-bit installer) | Do not use 3.13. The pinned packages (Pillow 10.3, psycopg2-binary 2.9.9, pydantic 2.7) have no wheels for it. |
-| PostgreSQL | **16** (EDB Windows x64 installer) | Includes the `pgcrypto` extension that `schema.sql` requires. |
-| Web browser | Chrome or Edge | To open the app |
+| Web application | Next.js 16 (TypeScript, Tailwind CSS) | `http://localhost:3000` |
+| API server | FastAPI (Python) | `http://localhost:8000` |
+| Database | PostgreSQL 16 | `localhost:5432` (Method A) or `localhost:5434` (Method B) |
 
-### Method B (Docker) replaces PostgreSQL and Python with:
+### 1.2 Deployment Methods
 
-| Software | Version | Notes |
+| | Method A: Native Installation | Method B: Docker |
 |---|---|---|
-| Docker Desktop | Latest for Windows | Needs WSL2 and CPU virtualization enabled in BIOS |
-| Node.js | 22 LTS | Still required. Docker only runs the database and API, not the web app. |
+| Software to install | Node.js, Python, PostgreSQL | Node.js, Docker Desktop |
+| Additional requirements | None | WSL 2 and BIOS virtualization |
+| Approximate download size | 450 MB | 1.5 GB or more |
+| Suitability | **Primary method** | Alternative method |
 
-### Optional
-
-| Software | Purpose |
-|---|---|
-| VS Code | Editing code |
-| pgAdmin | Viewing the database visually (not needed to run the project) |
-
-Python and PostgreSQL are not needed on the school laptop in Method B, because they run inside containers.
-
-### Free disk space
-
-Keep about 3 GB free on the laptop.
+Method A is the primary method because it has fewer requirements and works on restricted computers. Method B is provided for environments where Docker is already available.
 
 ---
 
-## 2. Preparation at Home (with internet, do once)
+## 2. Requirements
 
-### 2.1 Folder layout on the flash drive
+### 2.1 Hardware and Operating System
+
+- Windows 10 or Windows 11, 64-bit
+- At least 3 GB of free disk space
+- Administrator rights for installing software
+
+### 2.2 Software for Method A
+
+| Software | Version | Purpose |
+|---|---|---|
+| Node.js | 22 LTS (Windows x64 `.msi`) | Runs the web application. Includes `npm`. |
+| Python | 3.11.9 (64-bit installer) | Runs the API server |
+| PostgreSQL | 16 (EDB Windows x64 installer) | Database. Includes the `pgcrypto` extension required by the schema. |
+| Web browser | Chrome or Edge | Accesses the application |
+
+**Note on Python version.** Version 3.11.9 is required. The pinned dependencies (Pillow 10.3, psycopg2-binary 2.9.9, pydantic 2.7) do not provide prebuilt packages for Python 3.13 or newer. Version 3.11.9 is also the last 3.11 release that includes a Windows installer.
+
+### 2.3 Software for Method B
+
+| Software | Version | Purpose |
+|---|---|---|
+| Docker Desktop | Latest for Windows | Runs the database and API in containers |
+| Node.js | 22 LTS | Runs the web application |
+
+---
+
+## 3. Offline Preparation
+
+Complete this section once, on a computer with internet access (the preparation computer). The results are stored on a portable drive and taken to the target computer. The examples use `D:` as the drive letter. Replace it as needed.
+
+### 3.1 Folder Structure
 
 ```
 D:\gce-offline\
   installers\
     node-v22.x.x-x64.msi
-    python-3.11.x-amd64.exe
+    python-3.11.9-amd64.exe
     postgresql-16.x-windows-x64.exe
-    (Docker Desktop Installer.exe, only for Method B)
-  wheels\                          (Python packages, from step 2.2)
-  green-campus-evolution1\         (the project, from step 2.4)
-  images.tar                       (Docker images, only for Method B)
+  wheels\                          (Python packages, Step 3.2)
+  green-campus-evolution1\         (project files, Step 3.5)
+  images.tar                       (Method B only, Step 3.6)
 ```
 
-Replace `D:` with your flash drive letter in every command below.
+### 3.2 Download the Python Packages
 
-### 2.2 Download the Python packages as offline wheels
-
-On a Windows PC with Python 3.11:
+On a Windows computer with Python 3.11 installed:
 
 ```powershell
 cd green-campus-evolution1\apps\api
 pip download -r requirements.txt -d D:\gce-offline\wheels
 ```
 
-If your home PC is **not** Windows 64-bit with Python 3.11 (for example a Mac), use this instead:
+If the preparation computer is not Windows 64-bit with Python 3.11, use:
 
 ```powershell
 pip download -r requirements.txt -d D:\gce-offline\wheels --platform win_amd64 --python-version 3.11 --only-binary=:all:
 ```
 
-### 2.3 Install the web dependencies
+### 3.3 Install the Web Dependencies
 
 ```powershell
 cd green-campus-evolution1\apps\web
 npm ci
 ```
 
-Copying the finished `node_modules` folder is the simplest offline method. It only works if the school laptop is also Windows x64 and uses the same Node major version (22).
+The resulting `node_modules` folder is copied with the project. This is valid only if the target computer is also Windows x64 and uses Node.js 22.
 
-### 2.4 Create the API settings file
+### 3.4 Create the API Configuration File
 
-Create `apps\api\.env`.
+Create the file `apps\api\.env`.
 
-For **Method A**:
+For Method A:
 
 ```
 DATABASE_URL=postgresql://postgres:postgres@localhost:5432/green_campus
-JWT_SECRET_KEY=change-this-to-any-long-random-text
+JWT_SECRET_KEY=replace-with-a-long-random-string
 AI_PROVIDER=stub
 ```
 
-For **Method B** (the Docker file overrides `DATABASE_URL` itself, but the `.env` file must still exist):
+For Method B:
 
 ```
-JWT_SECRET_KEY=change-this-to-any-long-random-text
+JWT_SECRET_KEY=replace-with-a-long-random-string
 AI_PROVIDER=stub
 ```
 
-`AI_PROVIDER=stub` means photo pre-screening works without internet. The `gemini` and `groq` providers need internet.
+The setting `AI_PROVIDER=stub` disables external AI services, so photo pre-screening runs without internet access. The `gemini` and `groq` providers require internet access.
 
-### 2.5 Copy the project
+### 3.5 Copy the Project
 
-Copy the whole project folder to `D:\gce-offline\green-campus-evolution1\`, **including** `apps\web\node_modules` and the `.env` file. Delete `apps\api\.venv` if it exists, because virtual environments are not portable.
+Copy the complete project folder to `D:\gce-offline\green-campus-evolution1\`. Include `apps\web\node_modules` and the `.env` file. Do not include `apps\api\.venv`, because virtual environments are not portable.
 
-### 2.6 Check the Inter font (important)
+### 3.6 Docker Images (Method B Only)
 
-`apps/web` loads the Inter font through `next/font/google`, which downloads from Google. As far as I know, `npm run dev` falls back to a system font with a warning when offline, but `npm run build` fails. Therefore, at school use `npm run dev`, not `build`.
-
-Test this at home before you go: turn Wi-Fi off, run the full setup once, and check the pages look acceptable. If they do not, switch the font to `next/font/local` with a bundled Inter file.
-
-### 2.7 Method B only: prepare the Docker images
-
-Install Docker Desktop at home, then build and export the images while online:
+With Docker Desktop installed on the preparation computer:
 
 ```powershell
 cd green-campus-evolution1\infrastructure
@@ -134,19 +134,27 @@ docker pull postgres:16-alpine
 docker save green-campus-api:latest postgres:16-alpine -o D:\gce-offline\images.tar
 ```
 
+### 3.7 Font Loading
+
+The web application loads the Inter font through `next/font/google`, which downloads the font from Google. Without internet access, `npm run dev` is expected to fall back to a system font, while `npm run build` fails. The development server (`npm run dev`) should therefore be used offline.
+
+Before deployment, verify the complete installation once with the network disabled. If the pages do not display acceptably, replace the font with a locally bundled one using `next/font/local`.
+
 ---
 
-## 3. Method A: Run Without Docker (recommended)
+## 4. Method A: Native Installation
 
-### 3.1 Install the software on the school laptop
+### 4.1 Install the Software
 
-Admin rights are needed. Run each installer from `D:\gce-offline\installers\`.
+Run the installers from `D:\gce-offline\installers\`.
 
-- **Python:** tick **"Add python.exe to PATH"** on the first screen.
-- **PostgreSQL:** set the superuser password to `postgres`, keep port **5432**, and untick pgAdmin and Stack Builder to save space.
-- **Node.js:** accept the defaults.
+| Software | Installation Notes |
+|---|---|
+| Python | Select **Add python.exe to PATH**. |
+| PostgreSQL | Set the superuser password to `postgres`. Keep port `5432`. pgAdmin and Stack Builder are not required. |
+| Node.js | Use the default options. |
 
-Open a **new** PowerShell window and verify:
+Open a new PowerShell window and verify the installations:
 
 ```powershell
 node -v
@@ -155,20 +163,18 @@ $env:Path += ";C:\Program Files\PostgreSQL\16\bin"
 psql --version
 ```
 
-The `$env:Path` line only lasts for that window. Run it again in any new window where you use `psql`.
+The `$env:Path` setting applies only to the current window. Repeat it in each new window that uses `psql`.
 
-### 3.2 Copy the project to the laptop's disk
-
-Do not run the project from the flash drive. It is slow.
+### 4.2 Copy the Project
 
 ```powershell
 robocopy D:\gce-offline\green-campus-evolution1 C:\gce\green-campus-evolution1 /E
 cd C:\gce\green-campus-evolution1
 ```
 
-### 3.3 Create the database
+The project should run from the local disk and not from the portable drive.
 
-The load order matches your compose file.
+### 4.3 Create the Database
 
 ```powershell
 $env:PGPASSWORD = "postgres"
@@ -178,7 +184,11 @@ psql -U postgres -h localhost -d green_campus -f database\triggers.sql
 psql -U postgres -h localhost -d green_campus -f database\seed.sql
 ```
 
-### 3.4 Set up and start the API (Terminal 1)
+The three SQL files must be run in this order.
+
+### 4.4 Install and Start the API Server
+
+Open **Terminal 1**:
 
 ```powershell
 cd C:\gce\green-campus-evolution1\apps\api
@@ -188,22 +198,22 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-The venv's `python.exe` is called directly so you do not run into PowerShell's script-execution block.
+The script `seed_demo.py` creates the demonstration accounts and sample data. It is safe to run more than once.
 
-Check that `http://localhost:8000/api/v1/health` returns `healthy`. The API docs are at `http://localhost:8000/docs`.
+### 4.5 Start the Web Application
 
-### 3.5 Start the web app (Terminal 2)
+Open **Terminal 2**:
 
 ```powershell
 cd C:\gce\green-campus-evolution1\apps\web
 npm run dev
 ```
 
-Open **http://localhost:3000**. No web `.env` is needed, because the API URL defaults to `http://localhost:8000/api/v1`.
+Open `http://localhost:3000` in a web browser. No web configuration file is required, because the API address defaults to `http://localhost:8000/api/v1`.
 
-### 3.6 Next time (daily start)
+### 4.6 Subsequent Starts
 
-PostgreSQL starts automatically as a Windows service. You only need the two terminals:
+PostgreSQL starts automatically as a Windows service. Only the two servers need to be started:
 
 ```powershell
 # Terminal 1
@@ -215,11 +225,11 @@ cd C:\gce\green-campus-evolution1\apps\web
 npm run dev
 ```
 
-Stop either one with `Ctrl + C`.
+Press `Ctrl + C` in a terminal to stop that server.
 
-### 3.7 Reset the demo data
+### 4.7 Resetting the Data
 
-The triggers block deleting logs, so a reset means recreating the database:
+The database triggers prevent deletion of log records. To restore the demonstration data, recreate the database. Stop the API server first.
 
 ```powershell
 $env:PGPASSWORD = "postgres"
@@ -232,21 +242,19 @@ cd C:\gce\green-campus-evolution1\apps\api
 .\.venv\Scripts\python.exe seed_demo.py
 ```
 
-Stop the API first if it holds open connections.
-
 ---
 
-## 4. Method B: Run With Docker
+## 5. Method B: Docker
 
-Docker runs the database and the API. The web app still runs with Node.
+In this method, Docker runs the database and the API server. The web application is still run with Node.js.
 
-### 4.1 Install on the school laptop
+### 5.1 Install the Software
 
-1. Install Docker Desktop (admin rights and a restart are usually needed). Choose the **WSL 2** backend.
+1. Install Docker Desktop using the **WSL 2** backend. A restart is usually required.
 2. Install Node.js 22 LTS.
-3. If Docker reports that virtualization is disabled, it must be enabled in the BIOS. On a school laptop this may not be possible, so use Method A instead.
+3. Ensure that CPU virtualization is enabled in the BIOS.
 
-Verify:
+Verify the installations:
 
 ```powershell
 docker --version
@@ -254,7 +262,7 @@ docker compose version
 node -v
 ```
 
-### 4.2 Copy the project and load the images
+### 5.2 Copy the Project and Load the Images
 
 ```powershell
 robocopy D:\gce-offline\green-campus-evolution1 C:\gce\green-campus-evolution1 /E
@@ -262,94 +270,99 @@ cd C:\gce\green-campus-evolution1
 docker load -i D:\gce-offline\images.tar
 ```
 
-### 4.3 Start the database and API
+### 5.3 Start the Database and API Server
 
 ```powershell
 cd C:\gce\green-campus-evolution1\infrastructure
 docker compose up -d --no-build
 ```
 
-`--no-build` stops Compose from trying to rebuild the API image, which would need internet (the Dockerfile runs `apt-get` and `pip install`).
+The `--no-build` option prevents Docker from rebuilding the API image, which requires internet access.
 
-On the first start with an empty volume, Postgres runs `schema.sql`, `triggers.sql` and `seed.sql` automatically. Then create the demo accounts and data:
+On the first start with an empty volume, PostgreSQL runs `schema.sql`, `triggers.sql` and `seed.sql` automatically. Then create the demonstration data:
 
 ```powershell
 docker exec -it green_campus_api python seed_demo.py
 ```
 
-Check `http://localhost:8000/api/v1/health`.
-
-### 4.4 Start the web app
+### 5.4 Start the Web Application
 
 ```powershell
 cd C:\gce\green-campus-evolution1\apps\web
 npm run dev
 ```
 
-Open **http://localhost:3000**.
+Open `http://localhost:3000` in a web browser.
 
-### 4.5 Useful Docker commands
+### 5.5 Docker Commands
 
-```powershell
-docker compose ps                      # status of containers
-docker compose logs -f api             # follow API logs
-docker compose stop                    # stop, keep data
-docker compose start                   # start again
-docker compose down                    # remove containers, keep database data
-docker compose down -v                 # remove containers AND database data (full reset)
-```
+Run these from the `infrastructure` folder.
 
-Run these from the `infrastructure` folder. After `down -v`, the next `up -d --no-build` re-runs the three SQL files, and you run `seed_demo.py` again.
+| Command | Effect |
+|---|---|
+| `docker compose ps` | Shows container status |
+| `docker compose logs -f api` | Shows API logs |
+| `docker compose stop` | Stops the containers and keeps data |
+| `docker compose start` | Starts the containers again |
+| `docker compose down` | Removes the containers and keeps database data |
+| `docker compose down -v` | Removes the containers and all database data (full reset) |
 
-### 4.6 Docker notes specific to this project
+After `docker compose down -v`, repeat Section 5.3.
 
-- **Database port:** the container's Postgres is exposed on host port **5434** (for tools like pgAdmin). Inside Docker the API uses `db:5432`.
-- **Health status:** the Dockerfile health check calls `/health`, but the real route is `/api/v1/health`. Docker may therefore show the API as "unhealthy" even though it works. It does not affect running.
-- **Uploaded photos:** only `apps/api/uploads` is mounted to your disk. The `storage/photos` and `storage/certificates` folders live inside the container and are lost if the container is removed and recreated. Add a volume for `../apps/api/storage:/app/storage` in `docker-compose.yml` if you need them to persist.
-- **Database data** persists in the `postgres_data` volume until you run `down -v`.
+### 5.6 Notes on the Docker Configuration
+
+- **Database port.** The containerized database is available on host port `5434`. Within Docker, the API connects to `db:5432`.
+- **Health status.** The image health check calls `/health`, but the API route is `/api/v1/health`. Docker may report the API as unhealthy even though it operates correctly.
+- **File persistence.** Only `apps/api/uploads` is mounted to the host. The folders `storage/photos` and `storage/certificates` exist inside the container and are lost if the container is removed. To keep them, add the volume `../apps/api/storage:/app/storage` to the `api` service in `docker-compose.yml`.
 
 ---
 
-## 5. Demo Logins
+## 6. Default Accounts
 
-These are created by `seed_demo.py`.
+The following accounts are created by `seed_demo.py`.
 
 | Role | Username | Password |
 |---|---|---|
-| Admin | `admin` | `AdminPass#123` |
+| Administrator | `admin` | `AdminPass#123` |
 | Officer (Narra) | `officer_narra` | `OfficerPass#123` |
 | Officer (Acacia) | `officer_acacia` | `OfficerPass#123` |
 | Learner | `learner_juan` | `LearnerPass#123` |
-| Learner (forced password change) | `learner_maria` | `TempPass#123` |
+| Learner (password change required at first login) | `learner_maria` | `TempPass#123` |
 
-Other learners (`learner_andres`, `learner_gabriela`, `learner_jose`, `learner_apolinario`, `learner_melchora`, `learner_lapu`, `learner_isabel`) use `LearnerPass#123`.
+The remaining learner accounts use the password `LearnerPass#123`: `learner_andres`, `learner_gabriela`, `learner_jose`, `learner_apolinario`, `learner_melchora`, `learner_lapu`, `learner_isabel`.
 
----
-
-## 6. Verification Checklist
-
-- [ ] `http://localhost:8000/api/v1/health` shows `healthy`
-- [ ] `http://localhost:8000/api/v1/ready` shows `database: connected`
-- [ ] `http://localhost:3000` loads the login page
-- [ ] Login works as `admin`
-- [ ] Login works as `learner_juan`, and eco logs are visible
+These credentials are for demonstration only and must be changed before any real deployment.
 
 ---
 
-## 7. Troubleshooting
+## 7. Verification
 
-| Problem | Fix |
+After starting all components, confirm the following:
+
+1. `http://localhost:8000/api/v1/health` returns a status of `healthy`.
+2. `http://localhost:8000/api/v1/ready` reports the database as connected.
+3. `http://localhost:3000` displays the login page.
+4. Login succeeds as `admin`.
+5. Login succeeds as `learner_juan`, and eco log records are displayed.
+
+The interactive API documentation is available at `http://localhost:8000/docs`.
+
+---
+
+## 8. Troubleshooting
+
+| Problem | Resolution |
 |---|---|
-| Login fails or the page shows network/CORS errors | Open the app at exactly `http://localhost:3000`. The API only allows localhost and 127.0.0.1 on ports 3000 and 5173. If port 3000 is busy, Next.js moves to 3001 and logins fail, so close whatever uses 3000. |
-| `psql` is not recognized | Run `$env:Path += ";C:\Program Files\PostgreSQL\16\bin"` again in that window. |
-| `No matching distribution found` during pip install | The wheels do not match the laptop's Python. Confirm it is 3.11 and 64-bit, or redo step 2.2 with the `--platform` command. |
-| `password authentication failed for user "postgres"` | The password set during the PostgreSQL install is not `postgres`. Change `PGPASSWORD` and `DATABASE_URL` to match. |
-| Port 5432 already in use | Install PostgreSQL on another port and update `DATABASE_URL`. |
-| `npm run dev` fails with native module or `@next/swc` errors | `node_modules` was built on a different OS, CPU or Node version. Run `npm ci` once on a laptop with internet, or match the Node version. |
-| `cannot be loaded because running scripts is disabled` | Use the `.\.venv\Scripts\python.exe` form shown in this guide instead of activating the venv. |
-| Docker: `docker compose up` tries to download or build | Add `--no-build` and make sure `docker load -i images.tar` completed. |
-| Docker: "virtualization is disabled" or WSL error | Use Method A. |
-| API crashes on start with a settings or database error | Check `apps\api\.env` exists and the database is running. |
-| Inter font warning or build failure offline | Use `npm run dev`, or switch to `next/font/local` (see 2.6). |
+| Login fails or the browser reports a CORS or network error | Access the application at exactly `http://localhost:3000`. The API permits only localhost and 127.0.0.1 on ports 3000 and 5173. If port 3000 is in use, Next.js starts on port 3001 and login fails. Close the program using port 3000 and restart. |
+| `psql` is not recognized | Run `$env:Path += ";C:\Program Files\PostgreSQL\16\bin"` in the current window. |
+| `No matching distribution found` during `pip install` | The downloaded packages do not match the installed Python. Confirm Python is version 3.11 (64-bit) or repeat Section 3.2 with the `--platform` option. |
+| `password authentication failed for user "postgres"` | The PostgreSQL password differs from `postgres`. Update `PGPASSWORD` and `DATABASE_URL` accordingly. |
+| Port 5432 is already in use | Install PostgreSQL on a different port and update `DATABASE_URL`. |
+| `npm run dev` reports native module or `@next/swc` errors | `node_modules` was created on a different operating system, processor or Node.js version. Run `npm ci` on a connected computer using the same Node.js version. |
+| PowerShell reports that running scripts is disabled | Use the `.\.venv\Scripts\python.exe` form shown in this guide instead of activating the virtual environment. |
+| The API fails to start with a settings or database error | Confirm that `apps\api\.env` exists and that the database service is running. |
+| Docker attempts to download or build during `docker compose up` | Use the `--no-build` option and confirm that `docker load -i images.tar` completed. |
+| Docker reports that virtualization is disabled | Enable virtualization in the BIOS, or use Method A. |
+| Font warning or build failure without internet | Use `npm run dev`, or replace the font as described in Section 3.7. |
 
-If you do not have admin rights on the school laptop, the installers will not run. Ask IT, or use portable versions (Node zip, Python embeddable, PostgreSQL binaries zip).
+If administrator rights are not available, the installers cannot run. Request installation from the system administrator, or use portable distributions of Node.js, Python and PostgreSQL.
