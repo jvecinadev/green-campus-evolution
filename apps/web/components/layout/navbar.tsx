@@ -76,7 +76,7 @@ export function Navbar({
                 />
               ) : (
                 <Image
-                  src="/dtech-logo.png"
+                  src="/images/dtech-logo.png"
                   alt="DTech logo"
                   width={80}
                   height={80}
