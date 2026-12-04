@@ -1,44 +1,26 @@
 -- ==============================================================================
--- SEED DATA (Aligned with SRS Section 5 Schema)
+-- SEED DATA — INFRASTRUCTURE ONLY
+-- Sections + configurable settings. Deliberately contains NO users:
+--   * the original seed users were bcrypt-hashed, but FR-AUTH-03 mandates Argon2id;
+--   * keeping accounts in one place avoids two competing demo account sets.
+-- Run order:  schema.sql  ->  seed.sql  ->  python seed_demo.py
 -- ==============================================================================
 
--- 1. Insert Section Gardens (school_year 2025-2026)
+-- 1. Section gardens. Names carry no grade prefix (grade_level is its own column).
 INSERT INTO section_gardens (section_name, grade_level, school_year) VALUES
-('Grade 7 - Rizal', 7, '2025-2026'),
-('Grade 8 - Bonifacio', 8, '2025-2026'),
-('Grade 9 - Mabini', 9, '2025-2026');
+('Narra',  7, '2025-2026'),
+('Molave', 8, '2025-2026'),
+('Acacia', 9, '2025-2026');
 
--- 2. Insert Users (Deterministic UUIDs for development & testing)
--- Admin
-INSERT INTO users (user_id, username, password_hash, full_name, role, section_id, must_change_password) VALUES
-('00000000-0000-0000-0000-000000000001', 'admin@school.edu.ph', '$2b$12$EixZaYVK1fsbw1ZfbX3OXePaWxn96p36WQoeG6Lruj3vjPGga31lW', 'Principal Cruz', 'ADMIN', NULL, FALSE);
 
--- Officers
-INSERT INTO users (user_id, username, password_hash, full_name, role, section_id, must_change_password) VALUES
-('00000000-0000-0000-0000-000000000002', 'officer1@school.edu.ph', '$2b$12$EixZaYVK1fsbw1ZfbX3OXePaWxn96p36WQoeG6Lruj3vjPGga31lW', 'Teacher Dela Cruz', 'OFFICER', NULL, FALSE),
-('00000000-0000-0000-0000-000000000003', 'officer2@school.edu.ph', '$2b$12$EixZaYVK1fsbw1ZfbX3OXePaWxn96p36WQoeG6Lruj3vjPGga31lW', 'Teacher Santos', 'OFFICER', NULL, FALSE);
-
--- Assign Officers to Sections via officer_sections
-INSERT INTO officer_sections (user_id, section_id) VALUES
-('00000000-0000-0000-0000-000000000002', 1),
-('00000000-0000-0000-0000-000000000003', 2);
-
--- Learners (trg_users_after_insert automatically creates eco_profiles rows!)
-INSERT INTO users (user_id, username, password_hash, full_name, role, section_id, must_change_password) VALUES
-('00000000-0000-0000-0000-000000000004', '12345678901', '$2b$12$EixZaYVK1fsbw1ZfbX3OXePaWxn96p36WQoeG6Lruj3vjPGga31lW', 'Juan Dela Cruz', 'LEARNER', 1, FALSE),
-('00000000-0000-0000-0000-000000000005', '12345678902', '$2b$12$EixZaYVK1fsbw1ZfbX3OXePaWxn96p36WQoeG6Lruj3vjPGga31lW', 'Maria Clara', 'LEARNER', 1, FALSE),
-('00000000-0000-0000-0000-000000000006', '12345678903', '$2b$12$EixZaYVK1fsbw1ZfbX3OXePaWxn96p36WQoeG6Lruj3vjPGga31lW', 'Jose Rizal', 'LEARNER', 2, FALSE),
-('00000000-0000-0000-0000-000000000007', '12345678904', '$2b$12$EixZaYVK1fsbw1ZfbX3OXePaWxn96p36WQoeG6Lruj3vjPGga31lW', 'Andres Bonifacio', 'LEARNER', 3, FALSE);
-
--- 3. Default Configurable Settings (FR-ADM-04)
+-- 2. Default configurable settings (FR-ADM-04).
+-- Every value uses the {"value": ...} envelope the application stores and that
+-- `_get_endorsement_allowance()` unwraps. A bare scalar such as '10'::jsonb
+-- reproduces the ValueError that crashed GET /endorsements/allowance.
 INSERT INTO system_settings (setting_key, setting_value) VALUES
-('ai_bands', '{"high_min": 0.750, "review_min": 0.400}'::jsonb),
-('daily_submission_limit', '10'::jsonb),
-('backdating_days', '7'::jsonb),
-('certificates_top_n', '3'::jsonb);
-
--- 4. Insert Mock Pending Eco Logs (trg_eco_logs_before_insert sets section_id & points_value)
-INSERT INTO eco_logs (user_id, section_id, activity_type, points_value, photo_path, photo_sha256, description) VALUES
-('00000000-0000-0000-0000-000000000004', 1, 'Segregation', 5, 'mock1.jpg', '1111111111111111111111111111111111111111111111111111111111111111', 'Sorted plastics in the cafeteria.'),
-('00000000-0000-0000-0000-000000000005', 1, 'Gardening', 15, 'mock2.jpg', '2222222222222222222222222222222222222222222222222222222222222222', 'Planted tomatoes in the Gulayan.'),
-('00000000-0000-0000-0000-000000000006', 2, 'Clean_Up', 20, 'mock3.jpg', '3333333333333333333333333333333333333333333333333333333333333333', 'Cleaned the school quadrangle.');
+('daily_submission_limit',  '{"value": 10}'::jsonb),
+('daily_endorsement_limit', '{"value": 5}'::jsonb),
+('backdating_days',         '{"value": 7}'::jsonb),
+('certificates_top_n',      '{"value": 3}'::jsonb),
+('ai_prescreening_enabled', '{"value": true}'::jsonb),
+('ai_bands',                '{"value": {"high_min": 0.750, "review_min": 0.400}}'::jsonb);
