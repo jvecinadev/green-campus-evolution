@@ -48,14 +48,14 @@ export function Navbar({
       : "";
 
   return (
-    <header className="sticky top-0 z-30 h-16 w-full border-b border-white/15 bg-[#000098] text-white shadow-[0_2px_14px_rgba(0,0,0,0.16)]">
-      <div className="flex h-full w-full items-center justify-between gap-2 px-3 sm:px-6 lg:px-8">
-        <div className="flex min-w-0 items-center gap-1.5 sm:gap-3">
+    <header className="sticky top-0 z-30 h-16 w-full border-b border-white/10 bg-[#000098] text-white shadow-[0_2px_14px_rgba(0,0,0,0.18)]">
+      <div className="mx-auto flex h-full w-full items-center justify-between gap-2 px-3 sm:px-5 lg:px-8">
+        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2.5">
           {handleMenuClick ? (
             <button
               type="button"
               onClick={handleMenuClick}
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/10 text-white transition-colors hover:bg-white/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD700] focus-visible:ring-offset-2 focus-visible:ring-offset-[#000098] active:scale-95 lg:hidden sm:h-10 sm:w-10"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-white/10 text-white transition-colors hover:bg-white/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD700] focus-visible:ring-offset-2 focus-visible:ring-offset-[#000098] active:scale-95 lg:hidden sm:h-10 sm:w-10"
               aria-label="Open navigation menu"
             >
               <Menu className="h-5 w-5" strokeWidth={2.2} aria-hidden="true" />
@@ -65,33 +65,49 @@ export function Navbar({
           <Link
             href="/"
             aria-label="DTech Green Campus Evolution home"
-            className="group flex min-w-0 items-center gap-2 rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD700] focus-visible:ring-offset-2 focus-visible:ring-offset-[#000098]"
+            className="group flex min-w-0 items-center gap-2 rounded-xl px-0.5 py-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD700] focus-visible:ring-offset-2 focus-visible:ring-offset-[#000098] sm:gap-2.5"
           >
-            <span className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-white/50 sm:h-10 sm:w-10">
+            {/* Unframed, oversized logo — no plate around the PNG */}
+            <span className="relative flex h-10 shrink-0 items-center justify-center sm:h-14">
               {logoFailed ? (
                 <Leaf
-                  className="h-5 w-5 text-[#000098]"
-                  strokeWidth={2.2}
+                  className="h-6 w-6 text-[#FFD700] sm:h-8 sm:w-8"
+                  strokeWidth={2.1}
                   aria-hidden="true"
                 />
               ) : (
                 <Image
                   src="/images/dtech-logo.png"
-                  alt="DTech logo"
-                  width={80}
-                  height={80}
+                  alt=""
+                  width={480}
+                  height={160}
                   priority
+                  draggable={false}
+                  sizes="(max-width: 640px) 150px, 260px"
                   onError={() => setLogoFailed(true)}
-                  className="h-full w-full object-contain p-0.5"
+                  className="h-full w-auto max-w-[9rem] object-contain object-left drop-shadow-[0_1px_2px_rgba(0,0,0,0.35)] transition-transform duration-200 group-hover:scale-[1.02] sm:max-w-[16rem]"
                 />
               )}
             </span>
 
+            <span
+              aria-hidden="true"
+              className="hidden h-8 w-px bg-white/20 sm:block"
+            />
+
             <span className="flex min-w-0 flex-col justify-center leading-none">
-              <span className="text-[9px] font-black uppercase tracking-[0.18em] text-[#FFD700] sm:text-[10px]">
-                DTech
+              <span className="flex items-center gap-1.5">
+                <span className="text-[9px] font-black uppercase tracking-[0.18em] text-[#FFD700] sm:text-[10px]">
+                  DTech
+                </span>
+
+                <span
+                  aria-hidden="true"
+                  className="hidden h-1 w-1 rounded-full bg-[#FFD700] sm:block"
+                />
               </span>
-              <span className="mt-1 truncate text-[11px] font-bold tracking-tight text-white sm:text-[13px]">
+
+              <span className="mt-1 hidden truncate text-[13px] font-bold tracking-tight text-white sm:block">
                 Green Campus Evolution
               </span>
             </span>
@@ -99,14 +115,19 @@ export function Navbar({
         </div>
 
         {user ? (
-          <div className="flex shrink-0 items-center gap-1 sm:gap-2.5">
+          <div className="flex shrink-0 items-center gap-1 sm:gap-2">
             <NotificationsPopover />
+
+            <span
+              aria-hidden="true"
+              className="hidden h-8 w-px bg-white/20 md:block"
+            />
 
             <Link
               href="/profile"
               title="View my profile"
               aria-label={`Open profile for ${displayName}`}
-              className="flex min-w-0 items-center gap-2.5 rounded-xl border-l border-white/20 pl-2.5 transition-opacity hover:opacity-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD700] sm:pl-3"
+              className="flex min-w-0 items-center gap-2.5 rounded-xl py-1 pl-1 transition-colors hover:bg-white/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD700] focus-visible:ring-offset-2 focus-visible:ring-offset-[#000098] sm:pl-2"
             >
               <span className="hidden min-w-0 flex-col items-end leading-tight md:flex">
                 <span className="max-w-44 truncate text-sm font-bold text-white">
@@ -114,7 +135,7 @@ export function Navbar({
                 </span>
 
                 {roleLabel ? (
-                  <span className="mt-0.5 rounded bg-[#FFD700] px-2 py-0.5 text-xs font-bold uppercase tracking-wider text-[#000098]">
+                  <span className="mt-1 rounded bg-[#FFD700] px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-[#000098] sm:text-xs">
                     {roleLabel}
                   </span>
                 ) : null}
@@ -124,9 +145,7 @@ export function Navbar({
                 aria-hidden="true"
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#FFD700] text-[11px] font-black text-[#000098] shadow-sm ring-1 ring-black/10 sm:h-10 sm:w-10 sm:text-xs"
               >
-                {initials || (
-                  <UserRound className="h-4 w-4" strokeWidth={2.4} />
-                )}
+                {initials || <UserRound className="h-4 w-4" strokeWidth={2.4} />}
               </span>
             </Link>
 

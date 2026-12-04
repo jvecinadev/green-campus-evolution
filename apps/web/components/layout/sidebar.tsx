@@ -8,19 +8,19 @@ import {
   Award,
   BarChart3,
   Camera,
-  ChevronRight,
   ClipboardCheck,
   FileSpreadsheet,
   Flower2,
   History,
+  Info,
   Layers3,
   LayoutDashboard,
   Leaf,
+  LifeBuoy,
   LogOut,
   Settings2,
   ShieldCheck,
   Sparkles,
-  UserRound,
   UsersRound,
   X,
   type LucideIcon,
@@ -142,19 +142,11 @@ const ROLE_NAV_GROUPS: Record<UserRole, NavGroup[]> = {
   ],
 };
 
-function getInitials(name: string) {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-
-  if (parts.length === 0) {
-    return "";
-  }
-
-  const first = parts[0]?.charAt(0) ?? "";
-  const last =
-    parts.length > 1 ? (parts[parts.length - 1]?.charAt(0) ?? "") : "";
-
-  return `${first}${last}`.toUpperCase();
-}
+const UTILITY_LINKS: NavItem[] = [
+  { label: "Help", href: "/help", icon: LifeBuoy },
+  { label: "Privacy Consent", href: "/privacy", icon: ShieldCheck },
+  { label: "About", href: "/about", icon: Info },
+];
 
 function isRouteActive(pathname: string, href: string) {
   if (pathname === href || pathname.startsWith(`${href}/`)) {
@@ -174,21 +166,22 @@ function SidebarBrand() {
 
   return (
     <span className="flex min-w-0 items-center gap-2.5">
-      <span className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-white/50">
+      <span className="relative flex h-9 shrink-0 items-center justify-center">
         {logoFailed ? (
           <Leaf
-            className="h-5 w-5 text-[#000098]"
-            strokeWidth={2.2}
+            className="h-6 w-6 text-[#FFD700]"
+            strokeWidth={2.1}
             aria-hidden="true"
           />
         ) : (
           <Image
-            src="/dtech-logo.png"
-            alt="DTech logo"
-            width={72}
-            height={72}
+            src="/images/dtech-logo.png"
+            alt=""
+            width={480}
+            height={160}
+            draggable={false}
             onError={() => setLogoFailed(true)}
-            className="h-full w-full object-contain p-0.5"
+            className="h-full w-auto max-w-[6.5rem] object-contain object-left drop-shadow-[0_1px_2px_rgba(0,0,0,0.35)]"
           />
         )}
       </span>
@@ -228,17 +221,8 @@ export function Sidebar({ isOpenMobile, onCloseMobile }: SidebarProps) {
 
   const navGroups = ROLE_NAV_GROUPS[activeRole] ?? ROLE_NAV_GROUPS.LEARNER;
 
-  const roleLabel = activeRole.replace(/_/g, " ");
-  const workspaceName = roleLabel.toLowerCase();
   const workspaceLabel =
-    workspaceName.charAt(0).toUpperCase() + workspaceName.slice(1);
-
-  const fullName =
-    typeof user?.full_name === "string" ? user.full_name.trim() : "";
-  const username =
-    typeof user?.username === "string" ? user.username.trim() : "";
-  const displayName = fullName || username || "Authenticated User";
-  const initials = getInitials(displayName);
+    activeRole.charAt(0) + activeRole.slice(1).toLowerCase();
 
   useEffect(() => {
     if (!isOpenMobile) {
@@ -319,53 +303,14 @@ export function Sidebar({ isOpenMobile, onCloseMobile }: SidebarProps) {
   function renderNavContent() {
     return (
       <div className="flex h-full min-h-0 flex-col bg-[#000098] text-white">
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-          <div className="border-b border-white/20 p-4">
-            <Link
-              href="/profile"
-              onClick={onCloseMobile}
-              className="group flex items-center gap-3 rounded-xl p-2 transition-colors hover:bg-white/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD700] focus-visible:ring-offset-2 focus-visible:ring-offset-[#000098]"
-            >
-              <span
-                aria-hidden="true"
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#FFD700] text-xs font-black text-[#000098] shadow-sm ring-1 ring-black/10"
-              >
-                {initials || (
-                  <UserRound className="h-5 w-5" strokeWidth={2.4} />
-                )}
-              </span>
-
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm font-bold text-white">
-                  {displayName}
-                </span>
-
-                <span className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5">
-                  <span className="inline-block rounded-md bg-[#FFD700] px-2 py-0.5 text-xs font-bold uppercase tracking-wider text-[#000098]">
-                    {roleLabel}
-                  </span>
-
-                  <span className="text-[10px] font-medium text-white/45 transition-colors group-hover:text-white/70">
-                    View profile
-                  </span>
-                </span>
-              </span>
-
-              <ChevronRight
-                className="h-4 w-4 shrink-0 text-white/35 transition-transform group-hover:translate-x-0.5 group-hover:text-[#FFD700]"
-                strokeWidth={2.2}
-                aria-hidden="true"
-              />
-            </Link>
-          </div>
-
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3">
           <nav
-            className="space-y-5 p-4"
+            className="space-y-5 pt-1"
             aria-label={`${workspaceLabel} workspace navigation`}
           >
             {navGroups.map((group) => (
               <div key={group.label}>
-                <p className="px-3 pb-2 text-[10px] font-bold uppercase tracking-[0.16em] text-white/45">
+                <p className="px-3 pb-2 text-[10px] font-bold uppercase tracking-[0.16em] text-white/60">
                   {group.label}
                 </p>
 
@@ -380,10 +325,10 @@ export function Sidebar({ isOpenMobile, onCloseMobile }: SidebarProps) {
                           href={item.href}
                           onClick={onCloseMobile}
                           aria-current={isActive ? "page" : undefined}
-                          className={`group flex items-center gap-3 rounded-xl px-3.5 py-3 text-sm font-bold transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD700] focus-visible:ring-offset-2 focus-visible:ring-offset-[#000098] ${
+                          className={`group flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD700] focus-visible:ring-offset-2 focus-visible:ring-offset-[#000098] ${
                             isActive
-                              ? "bg-[#FFD700] text-[#000098] shadow-md"
-                              : "text-white/90 hover:bg-white/10 hover:text-white"
+                              ? "bg-[#FFD700] font-bold text-[#000098] shadow-md"
+                              : "font-medium text-white/85 hover:bg-white/10 hover:text-white"
                           }`}
                         >
                           <Icon
@@ -416,14 +361,59 @@ export function Sidebar({ isOpenMobile, onCloseMobile }: SidebarProps) {
           </nav>
         </div>
 
-        <div className="shrink-0 space-y-3 border-t border-white/20 p-4 pb-5">
+        <div className="shrink-0 border-t border-white/15 p-3 pb-4">
+          <nav aria-label="Help and information">
+            <ul className="space-y-0.5">
+              {UTILITY_LINKS.map((item) => {
+                const Icon = item.icon;
+                const isActive = isRouteActive(pathname, item.href);
+
+                return (
+                  <li key={item.href}>
+                    <Link
+                      href={item.href}
+                      onClick={onCloseMobile}
+                      aria-current={isActive ? "page" : undefined}
+                      className={`group flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD700] focus-visible:ring-offset-2 focus-visible:ring-offset-[#000098] ${
+                        isActive
+                          ? "bg-white/10 font-bold text-white"
+                          : "font-medium text-white/65 hover:bg-white/10 hover:text-white"
+                      }`}
+                    >
+                      <Icon
+                        className={`h-4 w-4 shrink-0 ${
+                          isActive
+                            ? "text-[#FFD700]"
+                            : "text-[#FFD700]/70 transition-colors group-hover:text-[#FFD700]"
+                        }`}
+                        strokeWidth={2.1}
+                        aria-hidden="true"
+                      />
+
+                      <span className="min-w-0 flex-1 truncate">
+                        {item.label}
+                      </span>
+
+                      {isActive ? (
+                        <span
+                          aria-hidden="true"
+                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#FFD700]"
+                        />
+                      ) : null}
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          </nav>
+
           <button
             type="button"
             onClick={() => {
               onCloseMobile();
               void logout();
             }}
-            className="flex w-full items-center justify-center gap-2 rounded-xl border border-white/20 bg-white/10 px-4 py-2.5 text-xs font-bold text-white transition-colors hover:bg-red-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD700] focus-visible:ring-offset-2 focus-visible:ring-offset-[#000098] lg:hidden"
+            className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-white/20 bg-white/10 px-4 py-2.5 text-xs font-bold text-white transition-colors hover:border-red-500/40 hover:bg-red-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD700] focus-visible:ring-offset-2 focus-visible:ring-offset-[#000098] lg:hidden"
           >
             <LogOut
               className="h-4 w-4 text-[#FFD700]"
@@ -432,19 +422,6 @@ export function Sidebar({ isOpenMobile, onCloseMobile }: SidebarProps) {
             />
             <span>Sign Out</span>
           </button>
-
-          <div className="flex items-start gap-2.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2.5">
-            <Leaf
-              className="mt-0.5 h-4 w-4 shrink-0 text-[#FFD700]"
-              strokeWidth={2.2}
-              aria-hidden="true"
-            />
-
-            <div className="min-w-0 text-[11px] leading-4 text-white/60">
-              <p className="font-bold text-[#FFD700]">Asia/Manila (UTC+8)</p>
-              <p className="mt-0.5">Green Campus Evolution v1.0</p>
-            </div>
-          </div>
         </div>
       </div>
     );
@@ -452,7 +429,7 @@ export function Sidebar({ isOpenMobile, onCloseMobile }: SidebarProps) {
 
   return (
     <>
-      <aside className="hidden border-r border-white/10 bg-[#000098] text-white shadow-xl lg:fixed lg:bottom-0 lg:left-0 lg:top-16 lg:z-20 lg:flex lg:w-64 lg:flex-col">
+      <aside className="hidden border-r border-white/10 bg-[#000098] text-white shadow-[4px_0_24px_-18px_rgba(15,23,42,0.6)] lg:fixed lg:bottom-0 lg:left-0 lg:top-16 lg:z-20 lg:flex lg:w-64 lg:flex-col">
         {renderNavContent()}
       </aside>
 
@@ -478,7 +455,7 @@ export function Sidebar({ isOpenMobile, onCloseMobile }: SidebarProps) {
               Navigation menu
             </h2>
 
-            <div className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-white/20 px-4">
+            <div className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-white/15 px-4">
               <Link
                 href="/"
                 onClick={onCloseMobile}
@@ -493,13 +470,9 @@ export function Sidebar({ isOpenMobile, onCloseMobile }: SidebarProps) {
                 type="button"
                 onClick={onCloseMobile}
                 aria-label="Close navigation menu"
-                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-white/10 text-white transition-colors hover:bg-white/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD700] focus-visible:ring-offset-2 focus-visible:ring-offset-[#000098] active:scale-95"
+                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/20 bg-white/10 text-white transition-colors hover:bg-white/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD700] focus-visible:ring-offset-2 focus-visible:ring-offset-[#000098] active:scale-95"
               >
-                <X
-                  className="h-5 w-5"
-                  strokeWidth={2.2}
-                  aria-hidden="true"
-                />
+                <X className="h-5 w-5" strokeWidth={2.2} aria-hidden="true" />
               </button>
             </div>
 
