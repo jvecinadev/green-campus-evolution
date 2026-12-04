@@ -142,7 +142,7 @@ const RANK_PROGRESSION_THRESHOLDS: Record<
     minPoints: 0,
     nextRankPoints: 100,
     nextRankLabel: "Green Sprout",
-    rankImagePath: "/assets/ranks/eco-seed.png",
+    rankImagePath: "/images/ranks/eco-seed.png",
   },
   Sprout: {
     minPoints: 100,
