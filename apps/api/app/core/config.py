@@ -30,9 +30,12 @@ class Settings(BaseSettings):
     SIGNED_URL_EXPIRE_SECONDS: int = 900  # 15 minutes for short-lived photo URLs
 
     # AI Provider Configuration (FR-AI-08, FR-AI-09)
-    AI_PROVIDER: str = "mock"
-    AI_MODEL_ID: str = "gce-vision-v1"
-    AI_TIMEOUT_SECONDS: int = 20
+    AI_PROVIDER: str = "stub"          # "stub" | "gemini" | "groq" | "none"
+    AI_API_KEY: str = ""
+    AI_MODEL_ID: str = ""              # required when AI_PROVIDER is gemini/groq
+    AI_BASE_URL: str = ""              # optional override for OpenAI-compatible endpoints
+    AI_TIMEOUT_SECONDS: float = 30.0
+    AI_MAX_IMAGE_BYTES: int = 4 * 1024 * 1024
 
     model_config = SettingsConfigDict(
         env_file=".env",
