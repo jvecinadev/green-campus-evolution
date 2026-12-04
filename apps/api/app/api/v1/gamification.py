@@ -1,5 +1,6 @@
 from datetime import datetime
 from typing import Optional
+import logging
 
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import func, select, text
@@ -51,9 +52,41 @@ def _check_section_read_access(db: Session, user: User, section_id: int) -> None
             )
 
 
-def _get_endorsement_allowance(db: Session, user_id) -> dict:
+DEFAULT_DAILY_ENDORSEMENT_LIMIT = 5
+
+
+def _get_endorsement_allowance(db: Session, user_id: int) -> dict:
     setting = db.get(SystemSetting, "daily_endorsement_limit")
-    daily_limit = int(str(setting.setting_value)) if setting else 5
+
+    raw_limit = (
+        setting.setting_value
+        if setting is not None
+        else DEFAULT_DAILY_ENDORSEMENT_LIMIT
+    )
+
+    # system_settings.setting_value is JSONB and is stored as {"value": 5}.
+    if isinstance(raw_limit, dict):
+        raw_limit = raw_limit.get("value", DEFAULT_DAILY_ENDORSEMENT_LIMIT)
+
+    try:
+        if isinstance(raw_limit, bool) or raw_limit is None:
+            raise ValueError("Expected an integer endorsement limit")
+
+        if isinstance(raw_limit, float) and not raw_limit.is_integer():
+            raise ValueError("Expected a whole-number endorsement limit")
+
+        daily_limit = int(raw_limit)
+
+        if daily_limit < 0:
+            raise ValueError("Endorsement limit cannot be negative")
+
+    except (TypeError, ValueError, OverflowError):
+        logging.getLogger(__name__).warning(
+            "Invalid daily_endorsement_limit setting %r; using default %d",
+            raw_limit,
+            DEFAULT_DAILY_ENDORSEMENT_LIMIT,
+        )
+        daily_limit = DEFAULT_DAILY_ENDORSEMENT_LIMIT
 
     used_today = db.execute(
         text(
@@ -66,14 +99,15 @@ def _get_endorsement_allowance(db: Session, user_id) -> dict:
         {"uid": user_id},
     ).scalar_one()
 
-    remaining = max(0, daily_limit - int(used_today))
+    used_today = int(used_today)
+    remaining = max(0, daily_limit - used_today)
+
     return {
-        "used_today": int(used_today),
+        "used_today": used_today,
         "daily_limit": daily_limit,
         "remaining_today": remaining,
         "display_text": f"{remaining} of {daily_limit} endorsements left today",
     }
-
 
 @router.get("/sections/me/feed")
 def get_my_section_feed(
@@ -161,6 +195,73 @@ def endorse_log(
     current_user: User = Depends(get_current_learner),
     db: Session = Depends(get_db),
 ):
+    log_obj = db.get(EcoLog, log_id)
+    if not log_obj:
+        raise ProblemException(
+            status_code=404,
+            code="LOG_NOT_FOUND",
+            detail=f"Eco-log {log_id} does not exist.",
+        )
+
+    if current_user.role not in (UserRole.LEARNER, UserRole.OFFICER):
+        raise ProblemException(
+            status_code=403,
+            code="FORBIDDEN_ROLE",
+            detail="Only learners and officers may endorse logs.",
+        )
+
+    if log_obj.status != LogStatus.VERIFIED:
+        raise ProblemException(
+            status_code=409,
+            code="LOG_NOT_VERIFIED",
+            detail="Only verified logs can be endorsed.",
+        )
+
+    if log_obj.user_id == current_user.user_id:
+        raise ProblemException(
+            status_code=403,
+            code="SELF_ENDORSEMENT_FORBIDDEN",
+            detail="You cannot endorse your own log.",
+        )
+
+    if current_user.section_id is None or log_obj.section_id != current_user.section_id:
+        raise ProblemException(
+            status_code=403,
+            code="CROSS_SECTION_ENDORSEMENT_FORBIDDEN",
+            detail="You may only endorse logs from your own section.",
+        )
+
+    today = datetime.now(MANILA_TZ).date()
+
+    # Serialize this user's endorsement checks for the current Manila day.
+    # Keep the unique constraint on (log_id, endorser_id) as the final backstop.
+    lock_key = f"endorse:{current_user.user_id}:{today.isoformat()}"
+    db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:key)::bigint)"),
+        {"key": lock_key},
+    )
+
+    existing_id = db.scalar(
+        select(Endorsement.endorsement_id).where(
+            Endorsement.log_id == log_id,
+            Endorsement.endorser_id == current_user.user_id,
+        )
+    )
+    if existing_id is not None:
+        raise ProblemException(
+            status_code=409,
+            code="ALREADY_ENDORSED",
+            detail="You have already endorsed this log.",
+        )
+
+    allowance = _get_endorsement_allowance(db, current_user.user_id)
+    if allowance["remaining_today"] <= 0:
+        raise ProblemException(
+            status_code=429,
+            code="ENDORSEMENT_DAILY_LIMIT_REACHED",
+            detail="The daily endorsement limit has been reached.",
+        )
+
     log_obj = db.get(EcoLog, log_id)
     if not log_obj:
         raise ProblemException(
