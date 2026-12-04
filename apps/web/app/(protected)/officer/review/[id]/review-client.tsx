@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type ElementType,
+  type ReactNode,
 } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
@@ -18,6 +19,7 @@ import {
   Clock3,
   Copy,
   Expand,
+  ExternalLink,
   FileText,
   Flower2,
   ImageOff,
@@ -25,6 +27,7 @@ import {
   Loader2,
   Recycle,
   RefreshCw,
+  RotateCcw,
   RotateCw,
   ShieldAlert,
   ShieldCheck,
@@ -37,14 +40,14 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { apiFetch, ApiError } from "@/lib/api";
+import { apiFetch } from "@/lib/api";
 import {
   ACTIVITY_LABELS,
   ACTIVITY_POINTS,
   REJECTION_REASONS,
   getAIConfidenceBand,
 } from "@/lib/constants";
-import type { ActivityType, RejectionReason } from "@/lib/constants";
+import type { ActivityType } from "@/lib/constants";
 
 type DataRecord = Record<string, unknown>;
 type ConfidenceBand = "HIGH" | "MEDIUM" | "LOW";
@@ -62,8 +65,6 @@ type ReviewLog = {
   submittedAt: string | null;
   aiScore: number | null;
   aiBand: ConfidenceBand | null;
-  aiBandLabel: string | null;
-  aiBandPercent: string | null;
   aiLabels: string[];
   aiModel: string | null;
   aiStatus: string | null;
@@ -74,6 +75,7 @@ type ReviewLog = {
   reviewedAt: string | null;
   reviewedByName: string | null;
   endorsementCount: number;
+  photoUrlHint: string | null;
 };
 
 const ACTIVITY_VISUALS: Record<
@@ -113,6 +115,54 @@ const FALLBACK_VISUAL = {
   chipBorder: "border-slate-200",
 };
 
+const REVIEW_CHECKS = [
+  "The photo clearly shows the declared eco-action",
+  "The photo is original and not reused from another log",
+  "The details match the learner's reflection",
+] as const;
+
+/* ---------------------------------------------- rejection request plumbing */
+
+/**
+ * Mirrors the backend's PRESET_REJECTION_REASONS. The reject endpoint validates
+ * `reason` against these exact display strings.
+ */
+const PRESET_REJECTION_REASONS = [
+  "Photo unclear",
+  "Not an eco-activity",
+  "Does not match the activity type",
+  "Duplicate or reused photo",
+  "Inappropriate content",
+  "Other",
+] as const;
+
+type PresetReason = (typeof PRESET_REJECTION_REASONS)[number];
+
+const PRESET_REASON_SET = new Set<string>(PRESET_REJECTION_REASONS);
+
+/**
+ * Options for the modal. Uses whatever the app constants expose that the API
+ * also accepts, and falls back to the canonical backend list otherwise.
+ */
+const REASON_OPTIONS: string[] = (() => {
+  const source: readonly unknown[] = Array.isArray(REJECTION_REASONS)
+    ? REJECTION_REASONS
+    : [];
+
+  const usable = source.filter(
+    (reason): reason is string =>
+      typeof reason === "string" && PRESET_REASON_SET.has(reason),
+  );
+
+  return usable.length > 0 ? usable : [...PRESET_REJECTION_REASONS];
+})();
+
+function coerceReason(value: string): PresetReason {
+  return PRESET_REASON_SET.has(value) ? (value as PresetReason) : "Other";
+}
+
+/* ---------------------------------------------------------------- helpers */
+
 function isRecord(value: unknown): value is DataRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -143,13 +193,15 @@ function humanize(value: string): string {
 function resolveActivityKey(raw: string | null): string {
   if (!raw) return "Segregation";
   const key = raw.trim();
-  const known = Object.keys(ACTIVITY_LABELS) as ActivityType[];
+  const known = Object.keys(ACTIVITY_LABELS) as string[];
   return known.find((candidate) => candidate === key) ?? key;
 }
 
 function resolveActivityLabel(key: string): string {
-  const label = ACTIVITY_LABELS[key as ActivityType];
-  return label || humanize(key) || "Eco-Action";
+  const labels = ACTIVITY_LABELS as unknown as Record<string, unknown>;
+  const label = labels[key];
+  if (typeof label === "string" && label.trim()) return label.trim();
+  return humanize(key) || "Eco-Action";
 }
 
 function parseConfidence(value: unknown): number | null {
@@ -173,8 +225,7 @@ function normalizeLog(payload: unknown): ReviewLog | null {
   const record = isRecord(root.data) ? root.data : root;
   const aiLabelsRoot = isRecord(record.ai_labels) ? record.ai_labels : null;
 
-  const id =
-    getText(record.log_id) ?? getText(record.id) ?? getText(root.log_id);
+  const id = getText(record.log_id) ?? getText(record.id) ?? getText(root.log_id);
 
   const rawActivity = getText(record.activity_type);
   const activityKey = resolveActivityKey(rawActivity);
@@ -191,10 +242,8 @@ function normalizeLog(payload: unknown): ReviewLog | null {
     parseConfidence(record.ai_confidence_score) ??
     parseConfidence(record.ai_score);
 
-  const aiBand =
-    normalizeBand(record.ai_band) ?? normalizeBand(aiLabelsRoot?.band);
-
-  const bandInfo = getAIConfidenceBand(aiScore);
+  const aiBand = normalizeBand(record.ai_band) ?? normalizeBand(aiLabelsRoot?.band);
+  const bandInfo = aiScore === null ? null : getAIConfidenceBand(aiScore);
 
   const labelList = Array.isArray(aiLabelsRoot?.labels)
     ? aiLabelsRoot.labels
@@ -228,18 +277,12 @@ function normalizeLog(payload: unknown): ReviewLog | null {
     activityKey,
     activityLabel: resolveActivityLabel(activityKey),
     points,
-    description: getText(record.description),
+    description: getText(record.description) ?? getText(record.reflection),
     activityDate: getText(record.activity_date),
     submittedAt:
-      getText(record.submitted_at) ??
-      getText(record.created_at) ??
-      null,
+      getText(record.submitted_at) ?? getText(record.created_at) ?? null,
     aiScore,
-    aiBand: aiBand ?? (bandInfo?.band as ConfidenceBand | undefined) ?? null,
-    aiBandLabel:
-      (bandInfo?.label as string | undefined) ?? null,
-    aiBandPercent:
-      (bandInfo?.percentage as string | undefined) ?? null,
+    aiBand: aiBand ?? ((bandInfo?.band as ConfidenceBand | undefined) ?? null),
     aiLabels: labelList,
     aiModel: getText(record.ai_model),
     aiStatus: getText(record.ai_status),
@@ -253,8 +296,13 @@ function normalizeLog(payload: unknown): ReviewLog | null {
     rejectionReason: getText(record.rejection_reason),
     rejectionNote: getText(record.rejection_note),
     reviewedAt: getText(record.reviewed_at),
-    reviewedByName: getText(record.reviewed_by_name),
+    reviewedByName:
+      getText(record.reviewed_by_name) ?? getText(record.reviewed_by),
     endorsementCount: toFiniteNumber(record.endorsement_count) ?? 0,
+    photoUrlHint:
+      getText(record.photo_url) ??
+      getText(record.signed_photo_url) ??
+      getText(record.photo_signed_url),
   };
 }
 
@@ -290,8 +338,8 @@ function getSignedPhotoUrl(payload: unknown): {
  * Turns the backend-relative signed path into an absolute URL.
  *
  * NEXT_PUBLIC_API_URL = http://localhost:8000/api/v1
- * API returns         = /api/v1/logs/76/photo/file?expires=…&sig=…
- * Result              = http://localhost:8000/api/v1/logs/76/photo/file?…
+ * API returns          = /api/v1/logs/76/photo/file?expires=…&sig=…
+ * Result               = http://localhost:8000/api/v1/logs/76/photo/file?…
  *
  * If the backend returns /logs/76/photo/file, the configured /api/v1
  * prefix is added once (never twice).
@@ -301,8 +349,7 @@ function resolveBackendPhotoUrl(value: string): string | null {
   if (!raw) return null;
 
   const configuredApiUrl =
-    process.env.NEXT_PUBLIC_API_URL?.trim() ||
-    "http://localhost:8000/api/v1";
+    process.env.NEXT_PUBLIC_API_URL?.trim() || "http://localhost:8000/api/v1";
 
   const fallbackOrigin =
     typeof window !== "undefined"
@@ -356,20 +403,152 @@ function formatManilaDateTime(value: string | null): string {
   }).format(date);
 }
 
-function getApiErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof ApiError && error.detail) return error.detail;
+function readValidationIssues(value: unknown): string[] {
+  const issues: string[] = [];
 
-  if (isRecord(error)) {
-    for (const field of ["detail", "title", "message"] as const) {
-      const message = getText(error[field]);
-      if (message) return message;
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      if (isRecord(entry)) {
+        const message =
+          getText(entry.msg) ?? getText(entry.message) ?? getText(entry.detail);
+        if (!message) continue;
+
+        const loc = Array.isArray(entry.loc)
+          ? entry.loc
+              .map((part) => getText(part))
+              .filter((part): part is string => Boolean(part) && part !== "body")
+          : [];
+
+        issues.push(loc.length ? `${loc.join(".")}: ${message}` : message);
+      } else {
+        const text = getText(entry);
+        if (text) issues.push(text);
+      }
+    }
+    return issues;
+  }
+
+  if (isRecord(value)) {
+    for (const [field, fieldValue] of Object.entries(value)) {
+      const text =
+        getText(fieldValue) ??
+        (Array.isArray(fieldValue) ? getText(fieldValue[0]) : null);
+      if (text) issues.push(`${field}: ${text}`);
     }
   }
 
-  if (error instanceof Error && error.message) return error.message;
+  return issues;
+}
+
+function describeValidationError(error: unknown): string | null {
+  if (!isRecord(error)) return null;
+
+  const issues: string[] = [];
+
+  for (const key of ["detail", "errors", "issues", "validation_errors"] as const) {
+    issues.push(...readValidationIssues(error[key]));
+  }
+
+  const unique = Array.from(new Set(issues));
+  return unique.length ? unique.slice(0, 3).join(" · ") : null;
+}
+
+function getApiErrorMessage(error: unknown, fallback: string): string {
+  if (isRecord(error)) {
+    const detail = getText(error.detail);
+    if (detail) return detail;
+
+    const validation = describeValidationError(error);
+    if (validation) return validation;
+
+    const title = getText(error.title);
+    if (title) return title;
+
+    const message = getText(error.message);
+    if (message) return message;
+  }
+
+  if (error instanceof Error) {
+    const message = getText(error.message);
+    if (message) return message;
+  }
 
   return fallback;
 }
+
+function getErrorStatus(error: unknown): number | null {
+  if (!isRecord(error)) return null;
+  return toFiniteNumber(error.status) ?? toFiniteNumber(error.status_code) ?? null;
+}
+
+/**
+ * POSTs the rejection.
+ *
+ * IMPORTANT: apiFetch already calls JSON.stringify and sets
+ * Content-Type: application/json on the body. Never pass a pre-stringified
+ * body — the backend then receives a JSON *string* instead of an object and
+ * answers 422 with loc ["body"] / model_attributes_type.
+ */
+async function submitRejection(
+  logId: string,
+  reason: string,
+  note: string,
+): Promise<void> {
+  const cleanedReason = coerceReason(reason);
+  const cleanedNote = note.trim().slice(0, 255);
+
+  const payloads: Record<string, unknown>[] = [];
+  const seen = new Set<string>();
+
+  const push = (payload: Record<string, unknown>) => {
+    const cleaned: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(payload)) {
+      if (value === undefined || value === null || value === "") continue;
+      cleaned[key] = value;
+    }
+
+    const keys = Object.keys(cleaned);
+    if (keys.length === 0) return;
+
+    const signature = keys
+      .sort()
+      .map((key) => `${key}=${String(cleaned[key])}`)
+      .join("&");
+
+    if (seen.has(signature)) return;
+    seen.add(signature);
+    payloads.push(cleaned);
+  };
+
+  push({ reason: cleanedReason, note: cleanedNote });
+  push({ reason: cleanedReason });
+  push({ rejection_reason: cleanedReason, note: cleanedNote });
+  push({ rejection_reason: cleanedReason });
+
+  let lastError: unknown = null;
+
+  for (const payload of payloads) {
+    try {
+      await apiFetch(`/verification/logs/${encodeURIComponent(logId)}/reject`, {
+        method: "POST",
+        body: payload,
+      });
+      return;
+    } catch (error: unknown) {
+      lastError = error;
+
+      // 400 / 422 mean the schema or the reason value was refused and nothing
+      // was persisted, so trying the next key name is safe. Any other status
+      // is a real failure and is surfaced immediately.
+      const status = getErrorStatus(error);
+      if (status !== 400 && status !== 422) throw error;
+    }
+  }
+
+  throw lastError ?? new Error("The server rejected every payload shape.");
+}
+
+/* ------------------------------------------------------------- components */
 
 function StatusPill({ status }: { status: string }) {
   const normalized = status.toUpperCase();
@@ -436,6 +615,52 @@ function BandPill({ band }: { band: ConfidenceBand | null }) {
   );
 }
 
+function Fact({
+  icon: Icon,
+  label,
+  value,
+}: {
+  icon: ElementType;
+  label: string;
+  value: string;
+}) {
+  return (
+    <div className="min-w-0">
+      <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-slate-500">
+        <Icon className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+        {label}
+      </p>
+      <p className="mt-1 truncate text-sm font-bold text-slate-900" title={value}>
+        {value}
+      </p>
+    </div>
+  );
+}
+
+function MetaRow({
+  icon: Icon,
+  label,
+  children,
+}: {
+  icon: ElementType;
+  label: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex items-start justify-between gap-3 py-2.5">
+      <dt className="flex shrink-0 items-center gap-2 text-xs font-semibold text-slate-500">
+        <Icon className="h-4 w-4 text-slate-400" aria-hidden="true" />
+        {label}
+      </dt>
+      <dd className="min-w-0 break-words text-right text-sm font-semibold text-slate-900">
+        {children}
+      </dd>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------- page */
+
 export default function OfficerReviewDetailPage() {
   const params = useParams<{ id: string | string[] }>();
   const router = useRouter();
@@ -456,20 +681,34 @@ export default function OfficerReviewDetailPage() {
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [lightboxZoom, setLightboxZoom] = useState(1);
+
+  const [checks, setChecks] = useState<boolean[]>(() =>
+    REVIEW_CHECKS.map(() => false),
+  );
 
   const [isApproving, setIsApproving] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
   const [rejectModalOpen, setRejectModalOpen] = useState(false);
-  const [selectedReason, setSelectedReason] = useState<string>(REJECTION_REASONS[0]);
+  const [selectedReason, setSelectedReason] = useState<string>(
+    REASON_OPTIONS[0] ?? "Photo unclear",
+  );
   const [rejectionNote, setRejectionNote] = useState("");
   const [isRejecting, setIsRejecting] = useState(false);
+  const [rejectError, setRejectError] = useState<string | null>(null);
 
   const lightboxRef = useRef<HTMLDivElement>(null);
   const lightboxCloseRef = useRef<HTMLButtonElement>(null);
   const rejectModalRef = useRef<HTMLDivElement>(null);
   const rejectSelectRef = useRef<HTMLSelectElement>(null);
+  const photoRequestRef = useRef(0);
 
   const loadPhoto = useCallback(
     async (rawPhotoUrl?: string | null) => {
+      photoRequestRef.current += 1;
+      const requestId = photoRequestRef.current;
+
       if (!logId) {
         setIsPhotoLoading(false);
         setPhotoError("No submission ID was available for the photo request.");
@@ -485,6 +724,8 @@ export default function OfficerReviewDetailPage() {
         const response = await apiFetch<unknown>(
           `/logs/${encodeURIComponent(logId)}/photo`,
         );
+
+        if (photoRequestRef.current !== requestId) return;
 
         const signed = getSignedPhotoUrl(response);
         const rawUrl = signed?.url ?? rawPhotoUrl ?? null;
@@ -506,6 +747,7 @@ export default function OfficerReviewDetailPage() {
         setPhotoUrl(absolute);
         setPhotoExpiresAt(signed?.expiresAt ?? null);
       } catch (error: unknown) {
+        if (photoRequestRef.current !== requestId) return;
         setPhotoError(
           getApiErrorMessage(
             error,
@@ -513,7 +755,7 @@ export default function OfficerReviewDetailPage() {
           ),
         );
       } finally {
-        setIsPhotoLoading(false);
+        if (photoRequestRef.current === requestId) setIsPhotoLoading(false);
       }
     },
     [logId],
@@ -551,7 +793,7 @@ export default function OfficerReviewDetailPage() {
         }
 
         setLog(normalized);
-        void loadPhoto();
+        void loadPhoto(normalized.photoUrlHint);
       } catch (error: unknown) {
         if (!isActive) return;
 
@@ -576,8 +818,17 @@ export default function OfficerReviewDetailPage() {
     };
   }, [logId, reloadKey, loadPhoto]);
 
+  useEffect(() => {
+    setChecks(REVIEW_CHECKS.map(() => false));
+    setActionError(null);
+    setRejectError(null);
+  }, [logId, reloadKey]);
+
   const closeLightbox = useCallback(() => setLightboxOpen(false), []);
-  const closeRejectModal = useCallback(() => setRejectModalOpen(false), []);
+  const closeRejectModal = useCallback(() => {
+    setRejectModalOpen(false);
+    setRejectError(null);
+  }, []);
 
   useEffect(() => {
     const anyModalOpen = lightboxOpen || rejectModalOpen;
@@ -653,10 +904,46 @@ export default function OfficerReviewDetailPage() {
     setReloadKey((current) => current + 1);
   }, []);
 
+  const toggleCheck = useCallback((index: number) => {
+    setChecks((current) => {
+      const next = [...current];
+      next[index] = !next[index];
+      return next;
+    });
+  }, []);
+
+  const confirmedCount = checks.filter(Boolean).length;
+  const allConfirmed = confirmedCount === REVIEW_CHECKS.length;
+
+  const copyLogId = useCallback(async () => {
+    if (!log?.id) return;
+    try {
+      await navigator.clipboard.writeText(log.id);
+      toast.success(`Log ID ${log.id} copied.`);
+    } catch {
+      toast.error("Could not copy the log ID on this device.");
+    }
+  }, [log?.id]);
+
+  function resetPhotoView() {
+    setZoom(1);
+    setRotation(0);
+  }
+
+  function openLightbox() {
+    setLightboxZoom(1);
+    setLightboxOpen(true);
+  }
+
   async function handleApprove() {
     if (!log?.id || isApproving || isRejecting) return;
+    if (!allConfirmed) {
+      toast.warning("Confirm the review checks before approving.");
+      return;
+    }
 
     setIsApproving(true);
+    setActionError(null);
 
     try {
       await apiFetch(
@@ -669,76 +956,93 @@ export default function OfficerReviewDetailPage() {
       );
       router.push("/officer/queue");
     } catch (error: unknown) {
-      if (error instanceof ApiError && error.status === 409) {
+      if (getErrorStatus(error) === 409) {
         toast.warning(
-          error.detail ||
+          getApiErrorMessage(
+            error,
             "This submission was already reviewed by another officer.",
+          ),
         );
         refresh();
       } else {
-        toast.error(
-          getApiErrorMessage(error, "Failed to approve this submission."),
+        const message = getApiErrorMessage(
+          error,
+          "Failed to approve this submission.",
         );
+        setActionError(message);
+        toast.error(message);
       }
     } finally {
       setIsApproving(false);
     }
   }
 
-  async function handleConfirmReject(event: React.FormEvent) {
+  async function handleConfirmReject(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!log?.id || isRejecting || isApproving) return;
 
-    const note = rejectionNote.trim();
-    const combinedReason = note
-      ? `${selectedReason} — ${note}`
-      : selectedReason;
+    const trimmedNote = rejectionNote.trim();
+    const reason = coerceReason(selectedReason);
+
+    if (reason === "Other" && !trimmedNote) {
+      setRejectError(
+        "Describe the problem in the note when you choose “Other”.",
+      );
+      return;
+    }
 
     setIsRejecting(true);
+    setRejectError(null);
 
     try {
-      await apiFetch(
-        `/verification/logs/${encodeURIComponent(log.id)}/reject`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            reason: selectedReason,
-            rejection_reason: combinedReason.slice(0, 255),
-            note: note ? note.slice(0, 255) : undefined,
-          }),
-        },
-      );
+      await submitRejection(log.id, reason, trimmedNote);
 
-      toast.success(`Log #${log.id} was rejected.`);
+      toast.success(
+        `Log #${log.id} rejected. The learner can resubmit with clearer evidence.`,
+      );
       setRejectModalOpen(false);
       router.push("/officer/queue");
     } catch (error: unknown) {
-      if (error instanceof ApiError && error.status === 409) {
+      if (getErrorStatus(error) === 409) {
         toast.warning(
-          error.detail ||
+          getApiErrorMessage(
+            error,
             "This submission was already reviewed by another officer.",
+          ),
         );
         setRejectModalOpen(false);
         refresh();
-      } else {
-        toast.error(
-          getApiErrorMessage(error, "Failed to reject this submission."),
-        );
+        return;
       }
+
+      const base = getApiErrorMessage(
+        error,
+        "Failed to reject this submission.",
+      );
+      const validation = describeValidationError(error);
+      const message =
+        validation && !base.includes(validation)
+          ? `${base} — ${validation}`
+          : base;
+
+      setRejectError(message);
+      toast.error(message);
     } finally {
       setIsRejecting(false);
     }
   }
 
+  /* -------------------------------------------------------------- states */
+
   if (isLoading) {
     return (
-      <main className="w-full space-y-5" role="status" aria-live="polite">
+      <main className="w-full space-y-4" role="status" aria-live="polite">
         <span className="sr-only">Loading submission…</span>
         <div
           aria-hidden="true"
-          className="h-9 w-52 animate-pulse rounded-lg bg-slate-200"
+          className="h-32 animate-pulse rounded-2xl border border-slate-200 bg-white"
         />
-        <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
           <div
             aria-hidden="true"
             className="h-[420px] animate-pulse rounded-2xl border border-slate-200 bg-white xl:col-span-7"
@@ -757,10 +1061,7 @@ export default function OfficerReviewDetailPage() {
       <main className="w-full">
         <section className="mx-auto flex w-full max-w-2xl flex-col items-center rounded-2xl border border-slate-200 bg-white px-5 py-12 text-center shadow-sm">
           <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-50">
-            <ShieldAlert
-              className="h-7 w-7 text-rose-700"
-              aria-hidden="true"
-            />
+            <ShieldAlert className="h-7 w-7 text-rose-700" aria-hidden="true" />
           </div>
 
           <h1 className="mt-4 text-xl font-bold text-[#000098]">
@@ -797,117 +1098,144 @@ export default function OfficerReviewDetailPage() {
   const visual = ACTIVITY_VISUALS[log.activityKey] ?? FALLBACK_VISUAL;
   const ActivityIcon = visual.icon;
   const isPending = log.status === "PENDING";
-  const lowConfidence = log.aiBand === "LOW";
-  const showAlerts = log.isDuplicate || lowConfidence;
-  const aiPercentValue =
-    log.aiScore === null ? 0 : Math.round(log.aiScore * 100);
+  const isVerified = log.status === "VERIFIED" || log.status === "APPROVED";
+  const isLowConfidence = log.aiBand === "LOW";
+  const showFlags = log.isDuplicate || isLowConfidence;
+  const aiPercentValue = log.aiScore === null ? 0 : Math.round(log.aiScore * 100);
+  const hasFlagsOnPhoto = Boolean(photoUrl) && showFlags;
+  const viewModified = zoom !== 1 || rotation !== 0;
+
+  /* --------------------------------------------------------------- render */
 
   return (
-    <main className="w-full space-y-5 pb-10">
-      <header className="flex flex-col gap-4 border-b border-slate-200 pb-5 lg:flex-row lg:items-start lg:justify-between">
-        <div className="min-w-0">
-          <Link
-            href="/officer/queue"
-            className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-slate-500 transition-colors hover:text-brand-blue focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue focus-visible:ring-offset-2"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-            Verification queue
-          </Link>
+    <main className="w-full space-y-4 pb-28 lg:pb-10">
+      {/* Header ------------------------------------------------------- */}
+      <header className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+          <div className="min-w-0">
+            <Link
+              href="/officer/queue"
+              className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-slate-500 transition-colors hover:text-brand-blue focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue focus-visible:ring-offset-2"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              Verification queue
+            </Link>
 
-          <div className="mt-2 flex flex-wrap items-center gap-2.5">
-            <h1 className="text-2xl font-bold text-[#000098]">
-              Review submission
-              {log.id ? ` #${log.id}` : ""}
-            </h1>
-            <StatusPill status={log.status} />
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <h1 className="text-2xl font-bold text-[#000098]">
+                Review submission
+                {log.id ? ` #${log.id}` : ""}
+              </h1>
+              <StatusPill status={log.status} />
+            </div>
+
+            <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">
+              Confirm the photograph matches the declared activity, then approve
+              or reject the learner&apos;s submission.
+            </p>
           </div>
 
-          <p className="mt-1 text-sm leading-6 text-slate-600">
-            Confirm the photograph matches the declared activity, then approve
-            or reject the learner&apos;s submission.
-          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center gap-2 rounded-xl border border-brand-gold bg-brand-gold-light px-3 py-2">
+              <Sparkles className="h-4 w-4 text-brand-blue" aria-hidden="true" />
+              <span className="text-[10px] font-bold uppercase tracking-wide text-slate-600">
+                Reward
+              </span>
+              <span className="text-sm font-extrabold text-brand-blue">
+                +{log.points} pts
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={refresh}
+              disabled={isLoading}
+              className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue focus-visible:ring-offset-2 disabled:opacity-60"
+            >
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              Reload
+            </button>
+
+            {log.id && (
+              <button
+                type="button"
+                onClick={() => void copyLogId()}
+                aria-label="Copy log ID"
+                title="Copy log ID"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-600 transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue focus-visible:ring-offset-2"
+              >
+                <Copy className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-2 rounded-xl border border-brand-gold bg-brand-gold-light px-3.5 py-2">
-            <Sparkles
-              className="h-4 w-4 text-brand-blue"
-              aria-hidden="true"
-            />
-            <span className="text-xs font-bold uppercase tracking-wide text-slate-700">
-              Rewards
-            </span>
-            <span className="text-sm font-extrabold text-brand-blue">
-              +{log.points} pts
-            </span>
-          </div>
-
-          <button
-            type="button"
-            onClick={refresh}
-            disabled={isLoading}
-            className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-bold text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue focus-visible:ring-offset-2 disabled:opacity-60"
-          >
-            <RefreshCw className="h-4 w-4" aria-hidden="true" />
-            Reload
-          </button>
+        <div className="mt-4 grid grid-cols-2 gap-3 border-t border-slate-100 pt-4 sm:grid-cols-4">
+          <Fact icon={User} label="Learner" value={log.learnerName} />
+          <Fact icon={Users} label="Section" value={log.sectionName ?? "Not set"} />
+          <Fact icon={ActivityIcon} label="Activity" value={log.activityLabel} />
+          <Fact
+            icon={Clock3}
+            label="Submitted"
+            value={formatManilaDateTime(log.submittedAt)}
+          />
         </div>
       </header>
 
-      {showAlerts && (
+      {/* Review flags ------------------------------------------------- */}
+      {showFlags && (
         <section
-          aria-label="Review attention flags"
-          className="grid grid-cols-1 gap-3 md:grid-cols-2"
+          aria-label="Review flags"
+          className="rounded-2xl border border-amber-200 bg-amber-50/60 p-4"
         >
-          {log.isDuplicate && (
-            <div className="flex items-start gap-3 rounded-xl border border-rose-300 bg-rose-50 p-4">
-              <Copy
-                className="mt-0.5 h-5 w-5 shrink-0 text-rose-700"
-                aria-hidden="true"
-              />
-              <div className="min-w-0">
-                <p className="text-sm font-bold text-rose-900">
-                  Duplicate photograph detected
-                </p>
-                <p className="mt-1 text-xs leading-5 text-rose-800">
+          <h2 className="flex items-center gap-2 text-sm font-bold text-amber-900">
+            <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+            Inspect before deciding
+          </h2>
+
+          <ul className="mt-2.5 space-y-2">
+            {log.isDuplicate && (
+              <li className="flex items-start gap-2.5">
+                <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-rose-100">
+                  <Copy className="h-3.5 w-3.5 text-rose-700" aria-hidden="true" />
+                </span>
+                <p className="text-xs leading-5 text-rose-900">
+                  <span className="font-bold">Duplicate photograph.</span>{" "}
                   Perceptual hashing found a near-match
                   {log.duplicateOfLogId
                     ? ` with log #${log.duplicateOfLogId}`
                     : " with an earlier submission"}
-                  . Inspect carefully before awarding points.
+                  .
                 </p>
-              </div>
-            </div>
-          )}
+              </li>
+            )}
 
-          {lowConfidence && (
-            <div className="flex items-start gap-3 rounded-xl border border-rose-300 bg-rose-50 p-4">
-              <AlertTriangle
-                className="mt-0.5 h-5 w-5 shrink-0 text-rose-700"
-                aria-hidden="true"
-              />
-              <div className="min-w-0">
-                <p className="text-sm font-bold text-rose-900">
-                  Low AI confidence
-                  {log.aiBandPercent ? ` (${log.aiBandPercent})` : ""}
+            {isLowConfidence && (
+              <li className="flex items-start gap-2.5">
+                <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-amber-100">
+                  <ShieldAlert
+                    className="h-3.5 w-3.5 text-amber-800"
+                    aria-hidden="true"
+                  />
+                </span>
+                <p className="text-xs leading-5 text-amber-900">
+                  <span className="font-bold">Low AI confidence.</span> Automated
+                  screening scored this photo below the review threshold. Confirm
+                  the image clearly shows{" "}
+                  <span className="font-bold">{log.activityLabel}</span>.
                 </p>
-                <p className="mt-1 text-xs leading-5 text-rose-800">
-                  Automated screening scored below the review threshold.
-                  Confirm the photo clearly shows{" "}
-                  <span className="font-bold">{log.activityLabel}</span> before
-                  approving.
-                </p>
-              </div>
-            </div>
-          )}
+              </li>
+            )}
+          </ul>
         </section>
       )}
 
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-        {/* Photo evidence inspector */}
-        <section className="flex min-w-0 flex-col rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 xl:col-span-7">
-          <div className="flex flex-col gap-3 border-b border-slate-100 pb-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-center gap-3">
+      {/* Main grid ---------------------------------------------------- */}
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+        {/* Photo inspector ------------------------------------------- */}
+        <section className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm xl:col-span-7">
+          <div className="flex flex-col gap-3 border-b border-slate-100 p-4 sm:p-5">
+            <div className="flex items-start gap-3">
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-blue-light">
                 <ActivityIcon
                   className="h-5 w-5 text-brand-blue"
@@ -919,76 +1247,125 @@ export default function OfficerReviewDetailPage() {
                   Photograph evidence
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Verify clarity, authenticity, and activity match
+                  Check clarity, authenticity, and activity match
                 </p>
               </div>
             </div>
 
             {photoUrl && (
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setZoom((value) =>
+                        Math.max(1, Number((value - 0.25).toFixed(2))),
+                      )
+                    }
+                    disabled={zoom <= 1}
+                    aria-label="Zoom out"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-700 transition-colors hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <ZoomOut className="h-4 w-4" aria-hidden="true" />
+                  </button>
+
+                  <span
+                    className="min-w-10 text-center text-[11px] font-bold tabular-nums text-slate-700"
+                    aria-live="polite"
+                  >
+                    {Math.round(zoom * 100)}%
+                  </span>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setZoom((value) =>
+                        Math.min(2.5, Number((value + 0.25).toFixed(2))),
+                      )
+                    }
+                    disabled={zoom >= 2.5}
+                    aria-label="Zoom in"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-700 transition-colors hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <ZoomIn className="h-4 w-4" aria-hidden="true" />
+                  </button>
+
+                  <span // divider
+                    className="mx-0.5 h-5 w-px bg-slate-200"
+                    aria-hidden="true"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => setRotation((value) => (value + 90) % 360)}
+                    aria-label="Rotate photo 90 degrees"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-700 transition-colors hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue"
+                  >
+                    <RotateCw className="h-4 w-4" aria-hidden="true" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={resetPhotoView}
+                    disabled={!viewModified}
+                    aria-label="Reset zoom and rotation"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-700 transition-colors hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                  </button>
+
+                  <a
+                    href={photoUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label="Open original photo in a new tab"
+                    title="Open original"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-700 transition-colors hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue"
+                  >
+                    <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                  </a>
+                </div>
+
                 <button
                   type="button"
-                  onClick={() =>
-                    setZoom((value) =>
-                      Math.max(1, Number((value - 0.25).toFixed(2))),
-                    )
-                  }
-                  disabled={zoom <= 1}
-                  aria-label="Zoom out"
-                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue disabled:cursor-not-allowed disabled:opacity-40"
+                  onClick={openLightbox}
+                  className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-brand-blue px-3 text-xs font-bold text-white transition-colors hover:bg-brand-blue-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-gold focus-visible:ring-offset-2"
                 >
-                  <ZoomOut className="h-4 w-4" aria-hidden="true" />
-                </button>
-
-                <span
-                  className="min-w-12 text-center text-xs font-bold tabular-nums text-slate-700"
-                  aria-live="polite"
-                >
-                  {Math.round(zoom * 100)}%
-                </span>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    setZoom((value) =>
-                      Math.min(2.5, Number((value + 0.25).toFixed(2))),
-                    )
-                  }
-                  disabled={zoom >= 2.5}
-                  aria-label="Zoom in"
-                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <ZoomIn className="h-4 w-4" aria-hidden="true" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setRotation((value) => (value + 90) % 360)}
-                  aria-label="Rotate photo 90 degrees"
-                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue"
-                >
-                  <RotateCw className="h-4 w-4" aria-hidden="true" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setLightboxOpen(true)}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-brand-blue px-3 text-xs font-bold text-white transition-colors hover:bg-brand-blue-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-gold focus-visible:ring-offset-2"
-                >
-                  <Expand className="h-3.5 w-3.5 text-brand-gold" aria-hidden="true" />
-                  Expand
+                  <Expand
+                    className="h-3.5 w-3.5 text-brand-gold"
+                    aria-hidden="true"
+                  />
+                  <span className="hidden sm:inline">Full screen</span>
+                  <span className="sr-only sm:hidden">Open full screen</span>
                 </button>
               </div>
             )}
           </div>
 
           <div
-            className="relative mt-3 flex min-h-[320px] flex-1 items-center justify-center overflow-hidden rounded-xl bg-slate-950 sm:min-h-[440px]"
+            className="relative flex min-h-[320px] flex-1 items-center justify-center overflow-hidden bg-[radial-gradient(circle_at_center,#1e293b_0%,#020617_100%)] sm:min-h-[460px]"
             aria-busy={isPhotoLoading}
           >
+            {hasFlagsOnPhoto && (
+              <div className="pointer-events-none absolute left-3 top-3 z-10 flex flex-wrap gap-1.5">
+                {log.isDuplicate && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-white shadow-sm">
+                    <Copy className="h-3 w-3" aria-hidden="true" />
+                    Duplicate
+                  </span>
+                )}
+                {isLowConfidence && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-400 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-amber-950 shadow-sm">
+                    <ShieldAlert className="h-3 w-3" aria-hidden="true" />
+                    Low confidence
+                  </span>
+                )}
+              </div>
+            )}
+
             {isPhotoLoading ? (
               <div
-                className="flex flex-col items-center gap-3 text-center"
+                className="flex flex-col items-center gap-3 px-5 text-center"
                 role="status"
                 aria-live="polite"
               >
@@ -997,10 +1374,10 @@ export default function OfficerReviewDetailPage() {
                   aria-hidden="true"
                 />
                 <p className="text-sm font-semibold text-white">
-                  Loading secure photo…
+                  Securing photo link…
                 </p>
                 <p className="text-xs text-slate-400">
-                  Requesting a temporary signed link.
+                  Requesting a temporary signed URL.
                 </p>
               </div>
             ) : photoError ? (
@@ -1014,12 +1391,10 @@ export default function OfficerReviewDetailPage() {
                 <p className="text-sm font-semibold text-white">
                   Photo unavailable
                 </p>
-                <p className="text-xs leading-5 text-slate-300">
-                  {photoError}
-                </p>
+                <p className="text-xs leading-5 text-slate-300">{photoError}</p>
                 <button
                   type="button"
-                  onClick={() => void loadPhoto()}
+                  onClick={() => void loadPhoto(log.photoUrlHint)}
                   className="mt-1 inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-brand-gold px-4 text-sm font-bold text-slate-950 transition-colors hover:bg-brand-gold-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-slate-950"
                 >
                   <RefreshCw className="h-4 w-4" aria-hidden="true" />
@@ -1031,10 +1406,8 @@ export default function OfficerReviewDetailPage() {
               <img
                 src={photoUrl}
                 alt={`Submitted evidence for log ${log.id ?? "unknown"} — ${log.activityLabel}`}
-                style={{
-                  transform: `scale(${zoom}) rotate(${rotation}deg)`,
-                }}
-                className="max-h-[70vh] w-auto max-w-full object-contain transition-transform duration-200"
+                style={{ transform: `scale(${zoom}) rotate(${rotation}deg)` }}
+                className="max-h-[72vh] w-auto max-w-full object-contain transition-transform duration-200"
                 decoding="async"
                 referrerPolicy="no-referrer"
                 onError={() => {
@@ -1045,13 +1418,13 @@ export default function OfficerReviewDetailPage() {
                 }}
               />
             ) : (
-              <p className="px-5 text-sm text-slate-300">
+              <p className="px-5 text-center text-sm text-slate-300">
                 No photograph is attached to this submission.
               </p>
             )}
           </div>
 
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-4 py-3 text-xs text-slate-500 sm:px-5">
             <span className="inline-flex items-center gap-1.5">
               <ShieldCheck
                 className="h-3.5 w-3.5 text-emerald-700"
@@ -1070,11 +1443,12 @@ export default function OfficerReviewDetailPage() {
           </div>
         </section>
 
-        {/* Details + decision */}
-        <div className="flex min-w-0 flex-col gap-5 xl:col-span-5">
+        {/* Right column ---------------------------------------------- */}
+        <div className="flex min-w-0 flex-col gap-4 xl:col-span-5">
+          {/* AI screening ------------------------------------------- */}
           <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
             <div className="flex items-center justify-between gap-3">
-              <h2 className="text-sm font-bold uppercase tracking-wide text-slate-500">
+              <h2 className="text-xs font-bold uppercase tracking-wide text-slate-500">
                 AI screening
               </h2>
               <BandPill band={log.aiBand} />
@@ -1093,7 +1467,7 @@ export default function OfficerReviewDetailPage() {
               )}
             </div>
 
-            {log.aiScore !== null && (
+            {log.aiScore !== null ? (
               <>
                 <div
                   className="mt-2.5 h-2.5 w-full overflow-hidden rounded-full bg-slate-100"
@@ -1117,11 +1491,34 @@ export default function OfficerReviewDetailPage() {
                 </div>
 
                 <div className="mt-2 flex items-center justify-between text-[11px] font-semibold text-slate-500">
-                  <span>Low</span>
-                  <span>Medium</span>
-                  <span>High</span>
+                  <span className="inline-flex items-center gap-1">
+                    <span
+                      className="h-1.5 w-1.5 rounded-full bg-ai-low"
+                      aria-hidden="true"
+                    />
+                    Low
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span
+                      className="h-1.5 w-1.5 rounded-full bg-ai-medium"
+                      aria-hidden="true"
+                    />
+                    Medium
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span
+                      className="h-1.5 w-1.5 rounded-full bg-ai-high"
+                      aria-hidden="true"
+                    />
+                    High
+                  </span>
                 </div>
               </>
+            ) : (
+              <p className="mt-3 rounded-xl bg-slate-50 p-3 text-xs leading-5 text-slate-600">
+                Automated screening has not produced a score for this log. Rely
+                on your own inspection of the photograph.
+              </p>
             )}
 
             {log.aiLabels.length > 0 && (
@@ -1142,124 +1539,178 @@ export default function OfficerReviewDetailPage() {
               </div>
             )}
 
-            {log.aiScore === null && (
-              <p className="mt-3 rounded-lg bg-slate-50 p-3 text-xs leading-5 text-slate-600">
-                Automated screening has not produced a score for this log. Rely
-                on your own inspection of the photograph.
-              </p>
-            )}
+            <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-slate-100 pt-3 text-[11px] font-semibold text-slate-500">
+              {log.aiModel && <span>Model: {log.aiModel}</span>}
+              {log.aiStatus && <span>Status: {log.aiStatus}</span>}
+              {!log.aiModel && !log.aiStatus && <span>No model metadata</span>}
+            </div>
           </section>
 
-          <section className="flex-1 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-            <h2 className="border-b border-slate-100 pb-3 text-base font-bold text-brand-blue">
-              Submission details
+          {/* Reflection -------------------------------------------- */}
+          <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+            <h2 className="text-base font-bold text-brand-blue">
+              Learner reflection
             </h2>
 
-            <dl className="mt-4 space-y-3">
-              <div className="flex items-start justify-between gap-3">
-                <dt className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500">
-                  <User className="h-4 w-4 text-slate-400" aria-hidden="true" />
-                  Learner
-                </dt>
-                <dd className="min-w-0 break-words text-right text-sm font-bold text-slate-900">
-                  {log.learnerName}
-                </dd>
-              </div>
+            <p
+              className={`mt-3 rounded-xl border p-3 text-sm leading-6 ${
+                log.description
+                  ? "border-slate-200 bg-slate-50 text-slate-700"
+                  : "border-dashed border-slate-200 bg-white italic text-slate-400"
+              }`}
+            >
+              {log.description ?? "No description was provided."}
+            </p>
 
-              <div className="flex items-start justify-between gap-3">
-                <dt className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500">
-                  <Users className="h-4 w-4 text-slate-400" aria-hidden="true" />
-                  Section
-                </dt>
-                <dd className="min-w-0 break-words text-right text-sm font-semibold text-slate-800">
-                  {log.sectionName ?? "Not provided"}
-                </dd>
-              </div>
+            <dl className="mt-3 divide-y divide-slate-100">
+              <MetaRow icon={ActivityIcon} label="Activity">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-bold ${visual.chipBg} ${visual.chipText} ${visual.chipBorder}`}
+                >
+                  <ActivityIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                  {log.activityLabel}
+                </span>
+              </MetaRow>
 
-              <div className="flex items-start justify-between gap-3">
-                <dt className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500">
-                  <ActivityIcon
-                    className="h-4 w-4 text-slate-400"
-                    aria-hidden="true"
-                  />
-                  Activity
-                </dt>
-                <dd>
-                  <span
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-bold ${visual.chipBg} ${visual.chipText} ${visual.chipBorder}`}
-                  >
-                    <ActivityIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                    {log.activityLabel}
-                  </span>
-                </dd>
-              </div>
+              <MetaRow icon={CalendarDays} label="Activity date">
+                {formatManilaDateTime(log.activityDate)}
+              </MetaRow>
 
-              <div className="flex items-start justify-between gap-3">
-                <dt className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500">
-                  <CalendarDays
-                    className="h-4 w-4 text-slate-400"
-                    aria-hidden="true"
-                  />
-                  Activity date
-                </dt>
-                <dd className="text-right text-sm font-semibold text-slate-800">
-                  {formatManilaDateTime(log.activityDate)}
-                </dd>
-              </div>
+              <MetaRow icon={Users} label="Endorsements">
+                <span className="tabular-nums">{log.endorsementCount}</span>
+              </MetaRow>
 
-              <div className="flex items-start justify-between gap-3">
-                <dt className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500">
-                  <Clock3 className="h-4 w-4 text-slate-400" aria-hidden="true" />
-                  Submitted
-                </dt>
-                <dd className="text-right text-xs font-medium text-slate-600">
-                  {formatManilaDateTime(log.submittedAt)}
-                </dd>
-              </div>
+              <MetaRow icon={FileText} label="Log reference">
+                {log.id ? `#${log.id}` : "Not assigned"}
+              </MetaRow>
             </dl>
+          </section>
 
-            <div className="mt-4">
-              <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500">
-                <FileText className="h-4 w-4 text-slate-400" aria-hidden="true" />
-                Learner reflection
-              </p>
-              <p className="mt-1.5 rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm leading-6 text-slate-700">
-                {log.description ?? (
-                  <span className="italic text-slate-400">
-                    No description was provided.
-                  </span>
-                )}
-              </p>
+          {/* Decision ---------------------------------------------- */}
+          <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="text-base font-bold text-brand-blue">Decision</h2>
+              {isPending ? (
+                <span className="text-[11px] font-bold tabular-nums text-slate-500">
+                  {confirmedCount}/{REVIEW_CHECKS.length} confirmed
+                </span>
+              ) : null}
             </div>
 
-            {!isPending && (
+            {isPending ? (
+              <>
+                <p className="mt-1 text-xs leading-5 text-slate-600">
+                  Confirm each check, then approve or reject this submission.
+                </p>
+
+                <ul className="mt-3 space-y-2">
+                  {REVIEW_CHECKS.map((label, index) => (
+                    <li key={label}>
+                      <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3 transition-colors hover:bg-slate-50 focus-within:border-brand-blue focus-within:ring-2 focus-within:ring-brand-blue/20">
+                        <input
+                          type="checkbox"
+                          checked={checks[index] ?? false}
+                          onChange={() => toggleCheck(index)}
+                          disabled={isApproving || isRejecting}
+                          className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-slate-300 accent-[#000098] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue focus-visible:ring-offset-1"
+                        />
+                        <span className="text-xs font-semibold leading-5 text-slate-700">
+                          {label}
+                        </span>
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+
+                {!allConfirmed && (
+                  <p className="mt-2 text-[11px] font-semibold text-amber-700">
+                    Confirm all {REVIEW_CHECKS.length} checks to enable approval.
+                  </p>
+                )}
+
+                {actionError && (
+                  <div
+                    role="alert"
+                    className="mt-3 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3"
+                  >
+                    <AlertTriangle
+                      className="mt-0.5 h-4 w-4 shrink-0 text-rose-700"
+                      aria-hidden="true"
+                    />
+                    <p className="text-xs leading-5 text-rose-800">
+                      {actionError}
+                    </p>
+                  </div>
+                )}
+
+                <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleApprove()}
+                    disabled={
+                      isApproving || isRejecting || !log.id || !allConfirmed
+                    }
+                    className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-brand-blue px-4 text-sm font-bold text-white shadow-sm transition-colors hover:bg-brand-blue-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-gold focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {isApproving ? (
+                      <Loader2
+                        className="h-4 w-4 animate-spin text-brand-gold"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <CheckCircle2
+                        className="h-4 w-4 text-brand-gold"
+                        aria-hidden="true"
+                      />
+                    )}
+                    {isApproving ? "Approving…" : `Approve +${log.points} pts`}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRejectError(null);
+                      setRejectModalOpen(true);
+                    }}
+                    disabled={isApproving || isRejecting || !log.id}
+                    className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl border-2 border-rose-600 bg-white px-4 text-sm font-bold text-rose-700 transition-colors hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    <XCircle className="h-4 w-4" aria-hidden="true" />
+                    Reject
+                  </button>
+                </div>
+
+                <p className="mt-2.5 text-[11px] leading-5 text-slate-500">
+                  Approving awards +{log.points} Eco-Points to the learner and
+                  updates their section garden.
+                </p>
+              </>
+            ) : (
               <div
-                className={`mt-4 rounded-xl border p-3.5 ${
-                  log.status === "VERIFIED"
+                className={`mt-3 rounded-xl border p-3.5 ${
+                  isVerified
                     ? "border-emerald-200 bg-emerald-50"
                     : "border-rose-200 bg-rose-50"
                 }`}
               >
                 <p
                   className={`text-xs font-bold uppercase tracking-wide ${
-                    log.status === "VERIFIED"
-                      ? "text-emerald-800"
-                      : "text-rose-800"
+                    isVerified ? "text-emerald-800" : "text-rose-800"
                   }`}
                 >
-                  {log.status === "VERIFIED"
-                    ? "Verified submission"
-                    : "Rejected submission"}
+                  {isVerified
+                    ? "Verified by an officer"
+                    : "Rejected by an officer"}
                 </p>
 
                 {log.rejectionReason && (
-                  <p className="mt-1 text-sm font-semibold text-rose-900">
+                  <p className="mt-1.5 text-sm font-bold text-slate-900">
                     Reason: {humanize(log.rejectionReason)}
                   </p>
                 )}
 
                 {log.rejectionNote && (
-                  <p className="mt-1 text-xs leading-5 text-rose-800">
+                  <p className="mt-1 text-xs leading-5 text-slate-700">
                     {log.rejectionNote}
                   </p>
                 )}
@@ -1270,48 +1721,57 @@ export default function OfficerReviewDetailPage() {
                     : "Review time not recorded"}
                   {log.reviewedByName ? ` by ${log.reviewedByName}` : ""}
                 </p>
-              </div>
-            )}
 
-            {isPending && (
-              <div className="mt-5 grid grid-cols-1 gap-2.5 border-t border-slate-100 pt-4 sm:grid-cols-2">
-                <button
-                  type="button"
-                  onClick={() => void handleApprove()}
-                  disabled={isApproving || isRejecting || !log.id}
-                  className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-brand-blue px-4 text-sm font-bold text-white shadow-sm transition-colors hover:bg-brand-blue-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-gold focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  {isApproving ? (
-                    <Loader2
-                      className="h-4 w-4 animate-spin text-brand-gold"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <CheckCircle2
-                      className="h-4 w-4 text-brand-gold"
-                      aria-hidden="true"
-                    />
-                  )}
-                  {isApproving
-                    ? "Approving…"
-                    : `Approve +${log.points} pts`}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setRejectModalOpen(true)}
-                  disabled={isApproving || isRejecting || !log.id}
-                  className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl border-2 border-rose-600 bg-white px-4 text-sm font-bold text-rose-700 transition-colors hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  <XCircle className="h-4 w-4" aria-hidden="true" />
-                  Reject
-                </button>
+                <p className="mt-2.5 text-[11px] font-semibold text-slate-500">
+                  This submission is closed. No further action is required.
+                </p>
               </div>
             )}
           </section>
         </div>
       </div>
 
+      {/* Mobile decision bar ------------------------------------------ */}
+      {isPending && (
+        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 px-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] pt-2.5 shadow-[0_-10px_28px_-20px_rgba(15,23,42,0.45)] backdrop-blur lg:hidden">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setRejectError(null);
+                setRejectModalOpen(true);
+              }}
+              disabled={isApproving || isRejecting || !log.id}
+              className="inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border-2 border-rose-600 bg-white px-3 text-sm font-bold text-rose-700 transition-colors hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 focus-visible:ring-offset-2 disabled:opacity-60"
+            >
+              <XCircle className="h-4 w-4" aria-hidden="true" />
+              Reject
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleApprove()}
+              disabled={isApproving || isRejecting || !log.id || !allConfirmed}
+              className="inline-flex min-h-11 flex-[1.5] items-center justify-center gap-1.5 rounded-xl bg-brand-blue px-3 text-sm font-bold text-white transition-colors hover:bg-brand-blue-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-gold focus-visible:ring-offset-2 disabled:opacity-50"
+            >
+              {isApproving ? (
+                <Loader2
+                  className="h-4 w-4 animate-spin text-brand-gold"
+                  aria-hidden="true"
+                />
+              ) : (
+                <CheckCircle2
+                  className="h-4 w-4 text-brand-gold"
+                  aria-hidden="true"
+                />
+              )}
+              {isApproving ? "Approving…" : `Approve +${log.points}`}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Lightbox ----------------------------------------------------- */}
       {lightboxOpen && photoUrl && (
         <div
           ref={lightboxRef}
@@ -1326,22 +1786,73 @@ export default function OfficerReviewDetailPage() {
             type="button"
             onClick={closeLightbox}
             aria-label="Close full screen preview"
-            className="absolute right-3 top-3 inline-flex h-11 w-11 items-center justify-center rounded-full bg-white/10 text-white transition-colors hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-gold sm:right-5 sm:top-5"
+            className="absolute right-3 top-3 z-10 inline-flex h-11 w-11 items-center justify-center rounded-full bg-white/10 text-white transition-colors hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-gold sm:right-5 sm:top-5"
           >
             <X className="h-5 w-5" aria-hidden="true" />
           </button>
+
+          <div
+            className="absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full bg-white/10 p-1 backdrop-blur"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() =>
+                setLightboxZoom((value) =>
+                  Math.max(1, Number((value - 0.25).toFixed(2))),
+                )
+              }
+              disabled={lightboxZoom <= 1}
+              aria-label="Zoom out in full screen"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-full text-white transition-colors hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-gold disabled:opacity-40"
+            >
+              <ZoomOut className="h-4 w-4" aria-hidden="true" />
+            </button>
+
+            <span className="min-w-12 text-center text-xs font-bold tabular-nums text-white">
+              {Math.round(lightboxZoom * 100)}%
+            </span>
+
+            <button
+              type="button"
+              onClick={() =>
+                setLightboxZoom((value) =>
+                  Math.min(3, Number((value + 0.25).toFixed(2))),
+                )
+              }
+              disabled={lightboxZoom >= 3}
+              aria-label="Zoom in in full screen"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-full text-white transition-colors hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-gold disabled:opacity-40"
+            >
+              <ZoomIn className="h-4 w-4" aria-hidden="true" />
+            </button>
+
+            <span className="mx-1 h-5 w-px bg-white/20" aria-hidden="true" />
+
+            <button
+              type="button"
+              onClick={() => setLightboxZoom(1)}
+              disabled={lightboxZoom === 1}
+              aria-label="Reset full screen zoom"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-full text-white transition-colors hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-gold disabled:opacity-40"
+            >
+              <RotateCcw className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
 
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src={photoUrl}
             alt={`Full size evidence for log ${log.id ?? ""}`}
-            className="max-h-[90vh] max-w-full rounded-lg object-contain shadow-2xl"
+            style={{ transform: `scale(${lightboxZoom})` }}
+            className="max-h-[88vh] max-w-full rounded-lg object-contain shadow-2xl transition-transform duration-200"
             onClick={(event) => event.stopPropagation()}
             referrerPolicy="no-referrer"
           />
         </div>
       )}
 
+      {/* Reject modal -------------------------------------------------- */}
       {rejectModalOpen && (
         <div
           className="fixed inset-0 z-[100] flex items-end justify-center overflow-y-auto bg-slate-950/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
@@ -1391,7 +1902,7 @@ export default function OfficerReviewDetailPage() {
               </button>
             </div>
 
-            <form onSubmit={handleConfirmReject}>
+            <form onSubmit={handleConfirmReject} noValidate>
               <div className="space-y-4 p-4 sm:p-5">
                 <div>
                   <label
@@ -1408,12 +1919,19 @@ export default function OfficerReviewDetailPage() {
                     disabled={isRejecting}
                     className="mt-1.5 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-medium text-slate-900 outline-none transition focus:border-brand-blue focus:ring-2 focus:ring-brand-blue/20 disabled:bg-slate-50"
                   >
-                    {REJECTION_REASONS.map((reason) => (
+                    {REASON_OPTIONS.map((reason) => (
                       <option key={reason} value={reason}>
                         {reason}
                       </option>
                     ))}
                   </select>
+
+                  {selectedReason === "Other" && (
+                    <p className="mt-1.5 text-[11px] font-semibold text-amber-700">
+                      A short note is required so the learner knows what to
+                      correct.
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -1439,6 +1957,26 @@ export default function OfficerReviewDetailPage() {
                     className="mt-1.5 w-full resize-y rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-900 outline-none transition focus:border-brand-blue focus:ring-2 focus:ring-brand-blue/20 disabled:bg-slate-50"
                   />
                 </div>
+
+                {rejectError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3"
+                  >
+                    <AlertTriangle
+                      className="mt-0.5 h-4 w-4 shrink-0 text-rose-700"
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-rose-900">
+                        The server rejected this request
+                      </p>
+                      <p className="mt-0.5 break-words text-xs leading-5 text-rose-800">
+                        {rejectError}
+                      </p>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-col-reverse gap-2 border-t border-slate-100 p-4 sm:flex-row sm:justify-end sm:p-5">
