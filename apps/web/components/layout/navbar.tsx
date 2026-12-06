@@ -64,7 +64,7 @@ export function Navbar({
 
           <Link
             href="/"
-            aria-label="DTech Green Campus Evolution home"
+            aria-label="jvecinadev Green Campus Evolution home"
             className="group flex min-w-0 items-center gap-2 rounded-xl px-0.5 py-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD700] focus-visible:ring-offset-2 focus-visible:ring-offset-[#000098] sm:gap-2.5"
           >
             {/* Unframed, oversized logo — no plate around the PNG */}
@@ -77,7 +77,7 @@ export function Navbar({
                 />
               ) : (
                 <Image
-                  src="/images/dtech-logo.png"
+                  src="/images/logo.png"
                   alt=""
                   width={480}
                   height={160}
@@ -98,7 +98,7 @@ export function Navbar({
             <span className="flex min-w-0 flex-col justify-center leading-none">
               <span className="flex items-center gap-1.5">
                 <span className="text-[9px] font-black uppercase tracking-[0.18em] text-[#FFD700] sm:text-[10px]">
-                  DTech
+                  Jvecinadev
                 </span>
 
                 <span

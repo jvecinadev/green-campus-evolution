@@ -54,7 +54,7 @@ type ChangePasswordValues = z.infer<typeof changePasswordSchema>;
 /*  Static content                                                     */
 /* ------------------------------------------------------------------ */
 
-const DTECH_LOGO = "/images/dtech-logo.png";
+const JTECH_LOGO = "/images/logo.png";
 
 const SECURITY_BENEFITS = [
   { Icon: Lock, text: "At least 8 characters — longer is stronger" },
@@ -92,7 +92,7 @@ function BrandLockup({
         </span>
       ) : (
         <Image
-          src={DTECH_LOGO}
+          src={JTECH_LOGO}
           alt=""
           width={320}
           height={96}
@@ -113,7 +113,7 @@ function BrandLockup({
             onBlue ? "text-brand-gold" : "text-[#000098]/55"
           }`}
         >
-          DTech
+          Jvecinadev
         </p>
         <p
           className={`mt-1 text-[15px] font-extrabold leading-tight tracking-tight sm:text-base lg:text-lg ${
