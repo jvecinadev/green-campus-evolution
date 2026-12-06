@@ -9,6 +9,7 @@
 Learners log eco-activities with photos, officers verify them, sections grow a shared virtual garden, and administrators issue monthly certificates, all backed by a database that enforces the rules itself.
 
 [![CI](https://github.com/jvecinadev/green-campus-evolution/actions/workflows/ci.yml/badge.svg)](https://github.com/jvecinadev/green-campus-evolution/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 ![Status](https://img.shields.io/badge/status-open%20source%20edition-2ea44f)
 ![Next.js](https://img.shields.io/badge/Next.js-16-000000?logo=nextdotjs&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
@@ -585,7 +586,11 @@ Guidelines
 
 ## License
 
-No license has been specified yet. Until a `LICENSE` file is added, all rights are reserved by the author. To make the project open source in practice, add a license such as [MIT](https://choosealicense.com/licenses/mit/) or [Apache-2.0](https://choosealicense.com/licenses/apache-2.0/) and update this section.
+This project is released under the [MIT License](LICENSE). You are free to use, copy, modify, and distribute the code, provided the copyright and license notice are kept.
+
+The license covers the **source code only**. Any logos, school names, photographs, or other branding assets that an adopter adds to their own deployment remain the property of their respective owners and are not licensed for reuse.
+
+The software is provided "as is", without warranty of any kind. Anyone deploying it with real learner data is responsible for meeting the privacy and data-protection requirements that apply to them.
 
 ## Acknowledgments
 
