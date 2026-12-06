@@ -1,18 +1,33 @@
-name: Green Campus Evolution CI
+name: CI
 
 on:
   push:
     branches: [main, develop]
   pull_request:
     branches: [main, develop]
+  workflow_dispatch:
+
+# Cancel superseded runs on the same branch/PR to save minutes.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Least privilege: jobs only need to read the repo.
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.11"
+  NODE_VERSION: "22"
 
 jobs:
   # ============================================================================
-  # JOB 1: FASTAPI + POSTGRESQL + PL/PGSQL TRIGGERS INTEGRATION TESTS
+  # BACKEND: lint + FastAPI/PostgreSQL integration tests (real triggers) + coverage
   # ============================================================================
-  backend-pytest:
-    name: FastAPI & PostgreSQL Trigger Tests
+  backend:
+    name: Backend (FastAPI + PostgreSQL)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     services:
       postgres:
@@ -27,77 +42,222 @@ jobs:
           --health-cmd "pg_isready -U postgres -d green_campus"
           --health-interval 5s
           --health-timeout 5s
-          --health-retries 5
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/green_campus
+      JWT_SECRET_KEY: ci-test-secret-key-do-not-use-in-prod
+      AI_PROVIDER: stub
+      PGPASSWORD: postgres
 
     steps:
-      - name: Checkout Monorepo
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.11
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-          cache: "pip"
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
           cache-dependency-path: apps/api/requirements.txt
 
-      - name: Load Database Schema & PL/pgSQL Triggers into PostgreSQL
-        env:
-          PGPASSWORD: postgres
+      - name: Load schema, triggers and seed data
+        # ON_ERROR_STOP makes a broken SQL file fail the build instead of being ignored.
         run: |
-          psql -h localhost -U postgres -d green_campus -f database/schema.sql
-          psql -h localhost -U postgres -d green_campus -f database/triggers.sql
-          psql -h localhost -U postgres -d green_campus -f database/seed.sql
+          for f in schema triggers seed; do
+            echo "::group::database/${f}.sql"
+            psql -h localhost -U postgres -d green_campus -v ON_ERROR_STOP=1 -f "database/${f}.sql"
+            echo "::endgroup::"
+          done
 
-      - name: Install FastAPI Dependencies
+      - name: Install dependencies
         working-directory: apps/api
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements.txt pytest-cov ruff
 
-      - name: Run Pytest Suite
+      - name: Lint (syntax errors and undefined names)
         working-directory: apps/api
-        env:
-          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/green_campus
-          JWT_SECRET_KEY: ci-test-secret-key-do-not-use-in-prod
+        run: ruff check . --select E9,F63,F7,F82 --output-format=github
+
+      - name: Run tests with coverage
+        working-directory: apps/api
         run: |
-          pytest -v
+          pytest \
+            --cov=app \
+            --cov-report=term-missing \
+            --cov-report=xml:coverage.xml
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage
+          path: apps/api/coverage.xml
+          if-no-files-found: ignore
+          retention-days: 7
 
   # ============================================================================
-  # JOB 2: NEXT.JS FRONTEND BUILD (Runs automatically once apps/web exists)
+  # FRONTEND: lint + type-check + production build
   # ============================================================================
-  frontend-build:
-    name: Next.js Web Build
+  frontend:
+    name: Frontend (Next.js)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    defaults:
+      run:
+        working-directory: apps/web
+
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+      NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
 
     steps:
-      - name: Checkout Monorepo
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Check if apps/web/package.json exists
-        id: check_web
-        run: |
-          if [ -f "apps/web/package.json" ]; then
-            echo "exists=true" >> $GITHUB_OUTPUT
-          else
-            echo "exists=false" >> $GITHUB_OUTPUT
-            echo "apps/web/package.json not created yet — skipping frontend build."
-          fi
-
-      - name: Install pnpm
-        if: steps.check_web.outputs.exists == 'true'
-        uses: pnpm/action-setup@v3
-        with:
-          version: 9
-
-      - name: Set up Node.js 20
-        if: steps.check_web.outputs.exists == 'true'
+      - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
-          cache: "pnpm"
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
 
-      - name: Install Dependencies & Build Next.js App
-        if: steps.check_web.outputs.exists == 'true'
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Type-check
+        run: npx tsc --noEmit
+
+      - name: Cache Next.js build
+        uses: actions/cache@v4
+        with:
+          path: apps/web/.next/cache
+          key: nextjs-${{ runner.os }}-${{ hashFiles('apps/web/package-lock.json') }}-${{ hashFiles('apps/web/**/*.ts', 'apps/web/**/*.tsx') }}
+          restore-keys: |
+            nextjs-${{ runner.os }}-${{ hashFiles('apps/web/package-lock.json') }}-
+
+      - name: Build
+        run: npm run build
+
+  # ============================================================================
+  # DOCKER: build the API image and smoke-test the real compose stack
+  # ============================================================================
+  docker:
+    name: Docker build & smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [backend]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build API image
+        uses: docker/build-push-action@v6
+        with:
+          context: apps/api
+          file: infrastructure/Dockerfile.api
+          tags: green-campus-api:ci
+          load: true
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Create API env file expected by compose
         run: |
-          pnpm install --frozen-lockfile
-          pnpm --filter web build
+          cat > apps/api/.env <<'EOF'
+          JWT_SECRET_KEY=ci-smoke-test-secret
+          AI_PROVIDER=stub
+          EOF
+
+      - name: Start the stack
+        working-directory: infrastructure
+        run: docker compose up -d --wait db api || docker compose up -d db api
+
+      - name: Smoke test /ready (database connected)
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8000/api/v1/ready; then
+              echo; echo "API is ready"; exit 0
+            fi
+            echo "Waiting for API ($i/30)..."; sleep 2
+          done
+          echo "::error::API did not become ready"
+          exit 1
+
+      - name: Show logs on failure
+        if: failure()
+        working-directory: infrastructure
+        run: docker compose logs --no-color
+
+      - name: Tear down
+        if: always()
+        working-directory: infrastructure
+        run: docker compose down -v
+
+  # ============================================================================
+  # SECURITY: dependency review (PRs) + vulnerability audits (advisory)
+  # ============================================================================
+  security:
+    name: Security checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Dependency review
+        if: github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Audit Python dependencies
+        continue-on-error: true
+        run: |
+          pip install pip-audit
+          pip-audit -r apps/api/requirements.txt
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Audit npm dependencies
+        continue-on-error: true
+        working-directory: apps/web
+        run: npm audit --omit=dev --audit-level=high
+
+  # ============================================================================
+  # GATE: single required status check for branch protection
+  # ============================================================================
+  ci-success:
+    name: CI Success
+    runs-on: ubuntu-latest
+    if: always()
+    needs: [backend, frontend, docker, security]
+    steps:
+      - name: Verify all required jobs passed
+        run: |
+          echo "backend:  ${{ needs.backend.result }}"
+          echo "frontend: ${{ needs.frontend.result }}"
+          echo "docker:   ${{ needs.docker.result }}"
+          echo "security: ${{ needs.security.result }}"
+          if [[ "${{ contains(needs.*.result, 'failure') }}" == "true" || "${{ contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
+            echo "::error::One or more required jobs failed"
+            exit 1
+          fi
