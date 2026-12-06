@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { Suspense, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { RoleGuard } from "@/components/layout/role-guard";
@@ -20,6 +20,16 @@ export default function ProtectedLayout({
 }: {
   children: React.ReactNode;
 }) {
+  // usePathname() (here and in Navbar/Sidebar) cannot be resolved while prerendering
+  // dynamic routes such as /officer/review/[id], so the shell must sit in Suspense.
+  return (
+    <Suspense fallback={null}>
+      <ProtectedShell>{children}</ProtectedShell>
+    </Suspense>
+  );
+}
+
+function ProtectedShell({ children }: { children: React.ReactNode }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const pathname = usePathname();
   const { user } = useAuth();
