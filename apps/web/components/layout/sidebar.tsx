@@ -175,7 +175,7 @@ function SidebarBrand() {
           />
         ) : (
           <Image
-            src="/images/dtech-logo.png"
+            src="/images/logo.png"
             alt=""
             width={480}
             height={160}
@@ -188,7 +188,7 @@ function SidebarBrand() {
 
       <span className="flex min-w-0 flex-col justify-center leading-none">
         <span className="text-[9px] font-black uppercase tracking-[0.18em] text-[#FFD700]">
-          DTech
+          Jvecinadev
         </span>
         <span className="mt-1 truncate text-[11px] font-bold tracking-tight text-white">
           Green Campus Evolution
@@ -460,7 +460,7 @@ export function Sidebar({ isOpenMobile, onCloseMobile }: SidebarProps) {
                 href="/"
                 onClick={onCloseMobile}
                 className="min-w-0 rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD700] focus-visible:ring-offset-2 focus-visible:ring-offset-[#000098]"
-                aria-label="DTech Green Campus Evolution home"
+                aria-label="Jvecinadev Green Campus Evolution home"
               >
                 <SidebarBrand />
               </Link>

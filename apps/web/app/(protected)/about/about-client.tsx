@@ -132,7 +132,7 @@ export default function AboutPage() {
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-[#FFD700] ring-1 ring-[#FFD700]/30">
               <Leaf className="h-3 w-3" aria-hidden="true" />
-              DTech
+              Jtech
             </span>
 
             <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-blue-100">

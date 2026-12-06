@@ -31,7 +31,7 @@ const loginSchema = z.object({
 
 type LoginFormValues = z.infer<typeof loginSchema>;
 
-const DTECH_LOGO = "/images/dtech-logo.png";
+const JTECH_LOGO = "/images/logo.png";
 
 const BRAND_BENEFITS = [
   { Icon: Leaf, text: "Track verified eco-actions in one place" },
@@ -73,7 +73,7 @@ function BrandLockup({
         </span>
       ) : (
         <Image
-          src={DTECH_LOGO}
+          src={JTECH_LOGO}
           alt=""
           width={320}
           height={96}
@@ -94,7 +94,7 @@ function BrandLockup({
             onBlue ? "text-brand-gold" : "text-[#000098]/55"
           }`}
         >
-          DTech
+          Jvecinadev
         </p>
         <p
           className={`mt-1 text-[15px] font-extrabold leading-tight tracking-tight sm:text-base lg:text-lg ${
@@ -182,7 +182,7 @@ export default function LoginPage() {
       >
         {/* Drop your photo at: public/images/school-bg.jpg */}
         <Image
-          src="/images/school-bg.jpg"
+          src="/images/school-bg.png"
           alt=""
           fill
           priority
