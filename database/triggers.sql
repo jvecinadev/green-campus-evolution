@@ -1,4 +1,12 @@
 -- ==============================================================================
+-- REFERENCE COPY: functions and triggers (SRS 5.5)
+-- These definitions are ALREADY included in schema.sql, which is the single
+-- source of truth. Do NOT load this file after schema.sql (CREATE TRIGGER would
+-- fail with "already exists"). Keep it in sync when schema.sql changes; it is
+-- kept for readability and code review of the business rules.
+-- ==============================================================================
+
+-- ==============================================================================
 -- 5.5.1 TIER-RESOLUTION HELPER FUNCTIONS
 -- ==============================================================================
 CREATE OR REPLACE FUNCTION fn_activity_points(p activity_type)
@@ -263,7 +271,8 @@ CREATE OR REPLACE FUNCTION fn_users_after_insert()
 RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF NEW.role = 'LEARNER' THEN
-        INSERT INTO eco_profiles (user_id) VALUES (NEW.user_id);
+        INSERT INTO eco_profiles (user_id) VALUES (NEW.user_id)
+        ON CONFLICT (user_id) DO NOTHING;
     END IF;
     RETURN NULL;
 END;

@@ -61,10 +61,11 @@ jobs:
           cache: pip
           cache-dependency-path: apps/api/requirements.txt
 
-      - name: Load schema, triggers and seed data
-        # ON_ERROR_STOP makes a broken SQL file fail the build instead of being ignored.
+      - name: Load schema and seed data
+        # schema.sql already contains every function and trigger (database/triggers.sql
+        # is only a reference copy). ON_ERROR_STOP makes a broken SQL file fail the build.
         run: |
-          for f in schema triggers seed; do
+          for f in schema seed; do
             echo "::group::database/${f}.sql"
             psql -h localhost -U postgres -d green_campus -v ON_ERROR_STOP=1 -f "database/${f}.sql"
             echo "::endgroup::"
@@ -180,7 +181,7 @@ jobs:
 
       - name: Start the stack
         working-directory: infrastructure
-        run: docker compose up -d --wait db api || docker compose up -d db api
+        run: docker compose up -d --build db api
 
       - name: Smoke test /ready (database connected)
         run: |
@@ -217,6 +218,8 @@ jobs:
 
       - name: Dependency review
         if: github.event_name == 'pull_request'
+        # Requires the "Dependency graph" setting; do not fail the build if it is off.
+        continue-on-error: true
         uses: actions/dependency-review-action@v4
         with:
           fail-on-severity: high

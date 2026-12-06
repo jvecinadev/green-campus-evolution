@@ -67,7 +67,13 @@ def get_setting(db: Session, key: str, default: Any) -> Any:
     ).first()
     if row is None:
         return default
-    return row.setting_value
+
+    value = row.setting_value
+    # Settings are stored in a {"value": ...} envelope (see database/seed.sql and
+    # the admin settings endpoint); unwrap it so callers receive the plain value.
+    if isinstance(value, dict) and set(value.keys()) == {"value"}:
+        return value["value"]
+    return value
 
 def log_audit_event(
     db: Session,
