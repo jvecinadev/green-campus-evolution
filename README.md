@@ -198,7 +198,7 @@ flowchart LR
 
 **Enumerations:** `user_role` (LEARNER, OFFICER, ADMIN), `activity_type`, `log_status` (PENDING, VERIFIED, REJECTED), `eco_rank_t`, `garden_stage_t`.
 
-**Trigger-enforced behavior** (`database/triggers.sql`)
+**Trigger-enforced behavior** (defined in `database/schema.sql`; `database/triggers.sql` is a readable reference copy)
 
 | Concern | Enforcement |
 | :-- | :-- |
@@ -245,8 +245,8 @@ green-campus-evolution/
 │       ├── lib/              # API client and shared constants
 │       └── types/            # Shared TypeScript types
 ├── database/
-│   ├── schema.sql            # Tables, enums, constraints
-│   ├── triggers.sql          # PL/pgSQL business-rule triggers
+│   ├── schema.sql            # Tables, enums, constraints, functions, and triggers (source of truth)
+│   ├── triggers.sql          # Reference copy of the trigger logic (already part of schema.sql)
 │   └── seed.sql              # Sections and default system settings
 ├── docs/
 │   ├── API_REFERENCE.md      # Full REST reference
@@ -292,7 +292,7 @@ cd infrastructure
 docker compose up -d --build
 ```
 
-On first run, PostgreSQL automatically loads `schema.sql`, `triggers.sql`, and `seed.sql`.
+On first run, PostgreSQL automatically loads `schema.sql` (tables, functions, and triggers) and then `seed.sql` (sections and default settings).
 
 | Service | URL |
 | :-- | :-- |
@@ -396,7 +396,7 @@ Before using this project in a real deployment, replace the placeholder content 
 | Branding text on login, navigation, About, and Help pages | `apps/web/app/` and `apps/web/components/layout/` |
 | Certificate wording and signature lines | `apps/api/app/services/pdf_service.py` |
 | Sections and school year | `database/seed.sql` and the Admin → Sections page |
-| Rank thresholds and point values | `database/triggers.sql` and `apps/web/lib/constants.ts` (keep both in sync) |
+| Rank thresholds and point values | `database/schema.sql` (and the `database/triggers.sql` reference copy) and `apps/web/lib/constants.ts`; keep them in sync |
 
 Have your organization's legal or data-protection officer review the privacy notice before publishing it.
 
@@ -503,7 +503,7 @@ GitHub Actions ([`ci.yml`](.github/workflows/ci.yml)) runs on every push and pul
 
 | Job | What it checks |
 | :-- | :-- |
-| **Backend** | Provisions PostgreSQL 16, loads schema, triggers and seed data, lints, runs pytest with coverage |
+| **Backend** | Provisions PostgreSQL 16, loads schema and seed data, lints, runs pytest with coverage |
 | **Frontend** | `npm ci`, lint, type-check, production build |
 | **Docker** | Builds the API image and smoke-tests the compose stack via `/api/v1/ready` |
 | **Security** | Dependency review on pull requests, plus `pip-audit` and `npm audit` |
@@ -550,7 +550,7 @@ Before going live:
 | :-- | :-- |
 | `docker compose up` fails with an `.env` error | Create `apps/api/.env` (see [Quick Start](#2-configure-the-api-environment)). |
 | Port `5434` or `8000` already in use | Stop the conflicting service or change the port mapping in `docker-compose.yml`. |
-| Schema changes are not applied | Init scripts only run on an empty volume. Run `docker compose down -v` and start again. |
+| Schema changes are not applied | Init scripts only run on an empty volume. Run `docker compose down -v` and start again. Do not load `triggers.sql` on top of `schema.sql`; it is a reference copy and will fail with "already exists". |
 | Browser login fails with a CORS or cookie error | Make sure the web app runs on `localhost:3000` (an allowed origin) and `NEXT_PUBLIC_API_URL` points to the API. |
 | Photos return 403 or expired links | Signed URLs expire after 15 minutes; reload the page to get a fresh link. |
 | Logs show *AI unavailable* | `AI_PROVIDER` is `none` or the provider is not configured correctly. This is expected and safe; officers review manually. |
@@ -580,7 +580,7 @@ Contributions are welcome and appreciated.
 5. Open a pull request against `main` and describe what changed and why
 
 Guidelines
-- Keep business rules in the database triggers and mirror constants in `apps/web/lib/constants.ts` when they change.
+- Keep business rules in the database triggers (`database/schema.sql`) and mirror constants in `apps/web/lib/constants.ts` when they change.
 - Never include real personal data, credentials, or private photos in issues, pull requests, or test fixtures.
 - Be respectful and constructive in all discussions.
 
