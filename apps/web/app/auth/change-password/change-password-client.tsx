@@ -350,7 +350,7 @@ export default function ChangePasswordPage() {
       >
         {/* Drop your photo at: public/images/school-bg.jpg */}
         <Image
-          src="/images/school-bg.jpg"
+          src="/images/school-bg.png"
           alt=""
           fill
           priority
